@@ -77,6 +77,59 @@ def health():
     return jsonify({"status": "ok", "data_source": config.DATA_SOURCE})
 
 
+# ---------------------------------------------------------------------------
+# 自用版：本地档案 / PIN 锁 / 更新检查
+# ---------------------------------------------------------------------------
+@app.route("/api/profile")
+def api_profile_get():
+    from .profile import get_profile
+    return jsonify(get_profile())
+
+
+@app.route("/api/profile", methods=["POST"])
+def api_profile_update():
+    from .profile import update_profile
+    body = request.get_json(silent=True) or {}
+    return jsonify(update_profile(
+        nickname=body.get("nickname"),
+        favorites=body.get("favorites"),
+        last_scan_params=body.get("last_scan_params"),
+    ))
+
+
+@app.route("/api/profile/pin", methods=["POST"])
+def api_profile_pin_set():
+    from .profile import set_pin
+    body = request.get_json(silent=True) or {}
+    return jsonify(set_pin(body.get("pin", "")))
+
+
+@app.route("/api/profile/pin/clear", methods=["POST"])
+def api_profile_pin_clear():
+    from .profile import clear_pin
+    return jsonify(clear_pin())
+
+
+@app.route("/api/profile/pin/verify", methods=["POST"])
+def api_profile_pin_verify():
+    from .profile import verify_pin
+    body = request.get_json(silent=True) or {}
+    return jsonify(verify_pin(body.get("pin", "")))
+
+
+@app.route("/api/update/check")
+def api_update_check():
+    from .updater import check_update
+    force = request.args.get("force", "").lower() in ("1", "true", "yes")
+    return jsonify(check_update(force=force))
+
+
+@app.route("/api/update/info")
+def api_update_info():
+    from .updater import local_info
+    return jsonify(local_info())
+
+
 @app.route("/api/meta")
 def meta():
     patterns = []
@@ -325,7 +378,7 @@ def sync_status():
     # 本地缓存文件数（供「本地数据」来源判断是否可用/置灰）
     cache_files = 0
     try:
-        data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+        data_dir = config.DATA_DIR
         if os.path.isdir(data_dir):
             for tf in ("daily", "weekly", "monthly"):
                 d = os.path.join(data_dir, tf)

@@ -17,7 +17,8 @@ from typing import List, Optional
 
 # 项目根目录（history.py 位于 app/ 下，上溯一级）
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HISTORY_DIR = os.path.join(BASE_DIR, "output", "history")
+import config
+HISTORY_DIR = os.path.join(config.OUTPUT_DIR, "history")
 
 
 def _ensure_dir():

@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from ..models import Candle
+import config
 
 
 def _period_key(dt: str, timeframe: str) -> str:
@@ -53,8 +54,17 @@ def dedupe_candles(candles: List[Candle], timeframe: str) -> List[Candle]:
 class KlineCache:
     # 缓存根目录：data/（结构为 data/{timeframe}/{code}.csv）
     # 说明：早期为 output/cache/{VERSION}/ 版本化目录，现统一迁移到 data/ 目录
-    def __init__(self, root: str = "data"):
-        self.root = root
+    # root 语义：留空 → config.DATA_DIR；相对路径 → 相对 DATA_DIR 解析；
+    #            绝对路径 → 原样使用。
+    #   这样打包后（USER_DATA_DIR 指向 %APPDATA%）缓存自动落到用户可写目录，
+    #   而不依赖进程 cwd，避免双击 exe 时路径错位。
+    def __init__(self, root: str = ""):
+        if not root:
+            self.root = config.DATA_DIR
+        elif os.path.isabs(root):
+            self.root = root
+        else:
+            self.root = os.path.join(config.DATA_DIR, root)
 
     def _path(self, code: str, timeframe: str) -> str:
         return os.path.join(self.root, timeframe, f"{code}.csv")

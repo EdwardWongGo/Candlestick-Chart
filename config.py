@@ -7,6 +7,42 @@
 Author: HZQ
 """
 
+import os
+import sys
+
+# ---------------------------------------------------------------------------
+# 路径体系
+#   APP_ROOT      —— 程序根目录（源码态=项目根；打包态=exe 所在目录），只读资源
+#   USER_DATA_DIR —— 用户可写目录（源码态=项目根；打包态=%APPDATA%\A股形态筛选）
+#   DATA_DIR      —— K线缓存根目录（随程序走）
+#   OUTPUT_DIR    —— 日志/历史结果输出目录
+#   RESOURCE_DIR  —— 只读资源根（web/、data/themes.json）
+# 设计原则：打包后程序目录可能无写权限（Program Files），一切可写内容一律
+#   落到 USER_DATA_DIR；只读资源随安装目录分发。
+# ---------------------------------------------------------------------------
+APP_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_user_data_dir() -> str:
+    """冻结态（PyInstaller 打包后）用 %APPDATA%，源码态用项目根（保持既有行为）。"""
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "A股形态筛选")
+    return APP_ROOT
+
+
+USER_DATA_DIR = _resolve_user_data_dir()
+DATA_DIR = os.path.join(USER_DATA_DIR, "data")
+OUTPUT_DIR = os.path.join(USER_DATA_DIR, "output")
+RESOURCE_DIR = APP_ROOT
+
+# ---------------------------------------------------------------------------
+# 版本号
+#   与仓库根 version.json 保持一致；自更新检查以此为准（见 app/updater.py）
+#   升级只需改这两处 + 打个 tag
+# ---------------------------------------------------------------------------
+VERSION = "1.0.0"
+
 # ---------------------------------------------------------------------------
 # 时间级别（K线周期）
 #   mootdx 通达信 frequency 编码: 4=日线 5=周线 6=月线（注意是 frequency 不是 category）

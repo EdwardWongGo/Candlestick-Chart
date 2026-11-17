@@ -202,7 +202,7 @@ def load_universe() -> Universe:
     1. 本地已有 universe.csv 缓存 → 直接读
     2. 本地缺失 → 从通达信拉全市场列表并落盘缓存（仅首次）
     """
-    cache_path = os.path.join(BASE_DIR, config.UNIVERSE_CACHE)
+    cache_path = os.path.join(config.DATA_DIR, os.path.basename(config.UNIVERSE_CACHE))
 
     u = Universe()
     if u.load_csv(cache_path) and len(u) > 100:

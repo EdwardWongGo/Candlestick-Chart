@@ -14,6 +14,8 @@ data/*
 !data/themes.json
 启动日志.log
 服务日志.log
+profile.json
+Output/
 *.csv
 *.EBK
 *.ebk

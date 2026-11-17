@@ -495,7 +495,7 @@ class SinaKlineSource(DataSource):
 # ---------------------------------------------------------------------------
 # 全量历史 K 线（日线全量 + 周/月聚合；独立缓存，不影响筛选缓存性能）
 # ---------------------------------------------------------------------------
-_FULL_CACHE = KlineCache("data/full")
+_FULL_CACHE = KlineCache("full")
 _FULL_PAGE = 800          # 腾讯接口单次最多 800 根日线
 _FULL_MAX_PAGES = 40      # 最多拉 32000 根，覆盖 A 股全部历史
 _FQ_DIR = os.path.join("data", "full", "daily")   # 复权方式标记（{code}.fq）

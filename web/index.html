@@ -26,6 +26,12 @@
         <h1>A股量化分析工具</h1>
       </div>
     </div>
+    <div class="topbar-tools">
+      <button class="tool-btn" id="openProfileBtn" title="本地档案与 PIN 锁">👤 档案</button>
+      <button class="tool-btn" id="checkUpdateBtn" title="检查新版本">🔄 更新</button>
+      <span class="ver-badge" id="verBadge" title="当前版本"></span>
+      <span class="update-dot hidden" id="updateDot" title="发现新版本">●</span>
+    </div>
   </header>
 
   <!-- ===================== 顶层功能切换 ===================== -->
@@ -371,6 +377,54 @@
           </div>
         </div>
         <aside class="kline-sidebar" id="klineSidebar"></aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== PIN 锁屏（自用版可选） ===================== -->
+  <div class="pin-overlay hidden" id="pinOverlay">
+    <div class="pin-card">
+      <div class="pin-icon">🔒</div>
+      <h2 id="pinTitle">请输入 PIN</h2>
+      <p class="pin-hint" id="pinHint">本机已启用 PIN 锁，输入后即可使用</p>
+      <input type="password" id="pinInput" inputmode="numeric" maxlength="12"
+             placeholder="4-12 位数字" autocomplete="off">
+      <div class="pin-error hidden" id="pinError"></div>
+      <button class="pin-submit" id="pinSubmit">解锁</button>
+      <div class="pin-foot">仅防止他人误操作，不加密数据</div>
+    </div>
+  </div>
+
+  <!-- ===================== 档案 / 更新 弹窗 ===================== -->
+  <div class="modal-overlay hidden" id="profileModal">
+    <div class="modal profile-modal">
+      <div class="modal-head"><h2>本地档案</h2><button class="close-btn" id="closeProfileModal">✕</button></div>
+      <div class="modal-body profile-body">
+        <div class="profile-section">
+          <h3>昵称</h3>
+          <input type="text" id="profileNickname" maxlength="50" placeholder="给自己起个称呼（仅存本机）">
+          <button class="btn-small" id="saveNickname">保存</button>
+        </div>
+        <div class="profile-section">
+          <h3>PIN 锁 <span class="section-note">可选 · 默认关闭</span></h3>
+          <p class="section-desc">仅防止他人在本机误操作；不加密数据，不提供真正的安全边界。</p>
+          <div class="pin-actions">
+            <input type="password" id="newPin" maxlength="12" placeholder="设置 4-12 位数字 PIN">
+            <button class="btn-small" id="setPinBtn">设置/修改</button>
+            <button class="btn-small btn-danger" id="clearPinBtn">关闭 PIN</button>
+          </div>
+          <div class="pin-status" id="pinStatus"></div>
+        </div>
+        <div class="profile-section">
+          <h3>检查更新</h3>
+          <p class="section-desc">通过你的 GitHub 仓库检查，无需服务器。无网络时静默跳过。</p>
+          <button class="btn-small" id="modalCheckUpdate">立即检查</button>
+          <div class="update-result" id="updateResult"></div>
+        </div>
+        <div class="profile-section">
+          <h3>关于</h3>
+          <div class="about-info" id="aboutInfo"></div>
+        </div>
       </div>
     </div>
   </div>

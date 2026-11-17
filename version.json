@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "released_at": "2026-11-17",
+  "notes": "首个 Windows 桌面版：本地服务装进原生窗口，便携运行，数据隔离到 %APPDATA%。",
+  "download": "https://github.com/EdwardWongGo/Candlestick-Chart/releases/latest",
+  "changelog": "https://github.com/EdwardWongGo/Candlestick-Chart/releases"
+}

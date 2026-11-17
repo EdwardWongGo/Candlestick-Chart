@@ -17,7 +17,8 @@ from typing import Optional
 
 # 项目根目录（errlog.py 位于 app/ 下，上溯一级）
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOG_DIR = os.path.join(BASE_DIR, "output", "logs")
+import config
+LOG_DIR = os.path.join(config.OUTPUT_DIR, "logs")
 
 
 def write_errlog(params: Optional[dict] = None, exc: Optional[BaseException] = None,

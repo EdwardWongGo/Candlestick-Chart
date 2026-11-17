@@ -3876,3 +3876,219 @@ async function exportEBK() {
     alert('导出 EBK 失败');
   }
 }
+
+// ===========================================================================
+// 自用版：本地档案 / PIN 锁 / 更新检查
+//   说明：PIN 仅防本机误操作，不加密数据，不提供真正安全边界。
+// ===========================================================================
+const SelfUse = {
+  profile: null,
+  info: null,
+
+  async init() {
+    // 版本角标
+    fetch('/api/update/info').then(r => r.json()).then(d => {
+      SelfUse.info = d;
+      const badge = document.getElementById('verBadge');
+      if (badge) badge.textContent = 'v' + d.version;
+      const about = document.getElementById('aboutInfo');
+      if (about) {
+        about.innerHTML =
+          '版本 <b>v' + d.version + '</b><br>' +
+          '运行模式 <b>' + (d.frozen ? 'Windows 桌面版' : '源码版') + '</b><br>' +
+          '程序目录 <b>' + escHtml(d.install_dir) + '</b><br>' +
+          '数据目录 <b>' + escHtml(d.data_dir) + '</b>';
+      }
+    }).catch(() => {});
+
+    // 读取档案，决定是否弹 PIN
+    let p;
+    try {
+      const r = await fetch('/api/profile');
+      p = await r.json();
+      SelfUse.profile = p;
+    } catch (e) { p = { pin_enabled: false }; }
+    if (p.pin_enabled) {
+      SelfUse.showPin('locked');
+    }
+
+    // 静默检查更新（有新版才亮小红点，不打扰）
+    fetch('/api/update/check').then(r => r.json()).then(d => {
+      if (d.ok && d.has_update) {
+        const dot = document.getElementById('updateDot');
+        if (dot) dot.classList.remove('hidden');
+      }
+    }).catch(() => {});
+  },
+
+  showPin(mode) {
+    // mode: 'locked' 进入锁屏 / 'set' 设置 PIN
+    const ov = document.getElementById('pinOverlay');
+    const title = document.getElementById('pinTitle');
+    const hint = document.getElementById('pinHint');
+    const err = document.getElementById('pinError');
+    const inp = document.getElementById('pinInput');
+    const btn = document.getElementById('pinSubmit');
+    if (!ov) return;
+    SelfUse.pinMode = mode;
+    title.textContent = mode === 'locked' ? '请输入 PIN' : '设置新 PIN';
+    hint.textContent = mode === 'locked'
+      ? '本机已启用 PIN 锁，输入后即可使用'
+      : '设置 4-12 位数字，仅存本机哈希';
+    btn.textContent = mode === 'locked' ? '解锁' : '设置';
+    err.classList.add('hidden');
+    inp.value = '';
+    ov.classList.remove('hidden');
+    setTimeout(() => inp.focus(), 80);
+  },
+
+  async submitPin() {
+    const inp = document.getElementById('pinInput');
+    const err = document.getElementById('pinError');
+    const pin = inp.value.trim();
+    if (!pin) { err.textContent = '请输入 PIN'; err.classList.remove('hidden'); return; }
+    try {
+      if (SelfUse.pinMode === 'locked') {
+        const r = await fetch('/api/profile/pin/verify', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin }),
+        });
+        const d = await r.json();
+        if (d.ok) {
+          document.getElementById('pinOverlay').classList.add('hidden');
+          sessionStorage.setItem('pinUnlocked', '1');
+          SelfUse.refreshPinStatus();
+        } else {
+          err.textContent = d.error || 'PIN 不正确'; err.classList.remove('hidden');
+          inp.select();
+        }
+      } else {
+        const r = await fetch('/api/profile/pin', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin }),
+        });
+        const d = await r.json();
+        if (d.ok) {
+          document.getElementById('pinOverlay').classList.add('hidden');
+          SelfUse.profile = await (await fetch('/api/profile')).json();
+          SelfUse.refreshPinStatus();
+        } else {
+          err.textContent = d.error || '设置失败'; err.classList.remove('hidden');
+        }
+      }
+    } catch (e) {
+      err.textContent = '网络错误'; err.classList.remove('hidden');
+    }
+  },
+
+  async refreshPinStatus() {
+    const el = document.getElementById('pinStatus');
+    if (!el) return;
+    try {
+      const p = await (await fetch('/api/profile')).json();
+      SelfUse.profile = p;
+      el.innerHTML = p.pin_enabled
+        ? '<span style="color:var(--up)">● PIN 锁已启用</span>'
+        : '<span style="color:var(--text-faint)">○ PIN 锁未启用</span>';
+    } catch (e) { el.textContent = ''; }
+  },
+
+  async openProfile() {
+    const m = document.getElementById('profileModal');
+    if (!m) return;
+    m.classList.remove('hidden');
+    try {
+      const p = await (await fetch('/api/profile')).json();
+      SelfUse.profile = p;
+      document.getElementById('profileNickname').value = p.nickname || '';
+      SelfUse.refreshPinStatus();
+    } catch (e) {}
+  },
+
+  async checkUpdate(force) {
+    const out = document.getElementById('updateResult');
+    if (!out) return;
+    out.innerHTML = '<span style="color:var(--text-dim)">正在检查…</span>';
+    try {
+      const r = await fetch('/api/update/check' + (force ? '?force=1' : ''));
+      const d = await r.json();
+      if (!d.ok) {
+        out.innerHTML = '<span style="color:var(--text-faint)">' + escHtml(d.error || '无法连接更新源') + '</span>';
+        return;
+      }
+      if (!d.has_update) {
+        out.innerHTML = '<span style="color:var(--down)">✓ 已是最新版本 v' + escHtml(d.current) + '</span>';
+        return;
+      }
+      const notes = (d.notes || '').slice(0, 200).replace(/</g, '&lt;');
+      out.innerHTML =
+        '<div style="color:var(--up);font-weight:600;margin-bottom:6px">发现新版本 v' + escHtml(d.latest) + '</div>' +
+        '<div style="color:var(--text-dim)">' + notes + '</div>' +
+        '<div style="margin-top:8px"><a href="' + escHtml(d.download) + '" target="_blank">前往下载 →</a></div>' +
+        '<div style="color:var(--text-faint);margin-top:6px">更新方法：下载后解压覆盖安装目录，或重新运行安装包</div>';
+      const dot = document.getElementById('updateDot');
+      if (dot) dot.classList.remove('hidden');
+    } catch (e) {
+      out.innerHTML = '<span style="color:var(--text-faint)">检查失败（离线不影响使用）</span>';
+    }
+  },
+};
+
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// 绑定自用版 UI 事件（DOMContentLoaded 后执行，与现有初始化并存）
+function bindSelfUseUI() {
+  const q = (id) => document.getElementById(id);
+  const pinSubmit = q('pinSubmit');
+  if (pinSubmit) {
+    pinSubmit.addEventListener('click', () => SelfUse.submitPin());
+    q('pinInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') SelfUse.submitPin(); });
+  }
+  const openBtn = q('openProfileBtn');
+  if (openBtn) openBtn.addEventListener('click', () => SelfUse.openProfile());
+  const closeBtn = q('closeProfileModal');
+  if (closeBtn) closeBtn.addEventListener('click', () => q('profileModal').classList.add('hidden'));
+  const checkBtn = q('checkUpdateBtn');
+  if (checkBtn) checkBtn.addEventListener('click', () => {
+    q('profileModal').classList.remove('hidden');
+    SelfUse.checkUpdate(true);
+  });
+  const modalCheck = q('modalCheckUpdate');
+  if (modalCheck) modalCheck.addEventListener('click', () => SelfUse.checkUpdate(true));
+  const saveNick = q('saveNickname');
+  if (saveNick) saveNick.addEventListener('click', async () => {
+    const v = q('profileNickname').value.trim();
+    await fetch('/api/profile', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname: v }),
+    });
+    saveNick.textContent = '已保存';
+    setTimeout(() => { saveNick.textContent = '保存'; }, 1200);
+  });
+  const setPinBtn = q('setPinBtn');
+  if (setPinBtn) setPinBtn.addEventListener('click', () => {
+    const v = q('newPin').value.trim();
+    if (!/^\d{4,12}$/.test(v)) { alert('PIN 需为 4-12 位数字'); return; }
+    SelfUse.showPin('set');
+    q('pinInput').value = v;
+  });
+  const clearPinBtn = q('clearPinBtn');
+  if (clearPinBtn) clearPinBtn.addEventListener('click', async () => {
+    if (!confirm('确定关闭 PIN 锁？')) return;
+    await fetch('/api/profile/pin/clear', { method: 'POST' });
+    q('newPin').value = '';
+    SelfUse.refreshPinStatus();
+  });
+}
+
+// 在现有 DOMContentLoaded 链上挂载（若已有则追加，不覆盖）
+(function attachSelfUse() {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { bindSelfUseUI(); SelfUse.init(); });
+  } else {
+    bindSelfUseUI(); SelfUse.init();
+  }
+})();
