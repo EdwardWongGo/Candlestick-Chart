@@ -28,6 +28,8 @@ const API = {
   dragonTigerHistory: (code, days = 180) => `/api/dragon-tiger/history/${code}?days=${days}`,
   latestDate: '/api/latest-trade-date',
   concepts: (codes) => `/api/concepts?codes=${encodeURIComponent(codes)}`,
+  ranking: (period, key, limit = 20) =>
+    `/api/ranking?period=${period}&key=${encodeURIComponent(key || '')}&limit=${limit}`,
   hotspot: (date) => `/api/hotspot${date ? '?date=' + date : ''}`,
   news: '/api/news',
   dailyNews: '/api/news/daily',
@@ -1441,6 +1443,7 @@ function renderResults() {
     strength: (r) => r.strength,
     latest_change_pct: (r) => r.latest_change_pct ?? 0,
     tf_change_pct: (r) => r.tf_change_pct ?? 0,
+    month_change_pct: (r) => r.month_change_pct ?? 0,
     volume_ratio_prev: (r) => r.volume_ratio_prev ?? r.volume_ratio,
     close: (r) => r.close,
     market_cap: (r) => r.market_cap || 0,
@@ -1518,6 +1521,7 @@ function renderResults() {
       <td>${r.pattern_zh}</td>
       <td class="${(r.latest_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.latest_change_pct >= 0 ? '+' : '')}${(r.latest_change_pct ?? 0).toFixed(2)}%</td>
       <td class="${(r.tf_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.tf_change_pct >= 0 ? '+' : '')}${(r.tf_change_pct ?? 0).toFixed(2)}%</td>
+      <td class="${(r.month_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.month_change_pct >= 0 ? '+' : '')}${(r.month_change_pct ?? 0).toFixed(2)}%</td>
       <td>${(r.volume_ratio_prev ?? r.volume_ratio)}×</td>
       <td>${r.close.toFixed(2)}</td>
       <td>${fmtCap(r.market_cap)}</td>
@@ -1610,7 +1614,7 @@ function renderGroupedResults(list, get) {
         <td class="cell-code">${r.code}</td><td>${r.name}</td>
         <td><span class="tag tag-tf">${r.market_zh || '—'}</span></td>
         <td><span class="tag tag-tf">${r.timeframe_zh}</span></td>
-        <td>${r.pattern_zh}</td><td class="${(r.latest_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.latest_change_pct >= 0 ? '+' : '')}${(r.latest_change_pct ?? 0).toFixed(2)}%</td><td class="${(r.tf_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.tf_change_pct >= 0 ? '+' : '')}${(r.tf_change_pct ?? 0).toFixed(2)}%</td>
+        <td>${r.pattern_zh}</td><td class="${(r.latest_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.latest_change_pct >= 0 ? '+' : '')}${(r.latest_change_pct ?? 0).toFixed(2)}%</td><td class="${(r.tf_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.tf_change_pct >= 0 ? '+' : '')}${(r.tf_change_pct ?? 0).toFixed(2)}%</td><td class="${(r.month_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(r.month_change_pct >= 0 ? '+' : '')}${(r.month_change_pct ?? 0).toFixed(2)}%</td>
         <td>${(r.volume_ratio_prev ?? r.volume_ratio)}×</td><td>${r.close.toFixed(2)}</td>
         <td>${fmtCap(r.market_cap)}</td><td>${fmtCap(r.float_mcap)}</td>
         <td class="${ytdCls(r.ytd_change)}">${fmtYtd(r.ytd_change)}</td>
@@ -1621,7 +1625,7 @@ function renderGroupedResults(list, get) {
       <td class="cell-code">${best.code}</td><td>${best.name}</td>
       <td><span class="tag tag-tf">${best.market_zh || '—'}</span></td>
       <td><span class="tag tag-tf tag-group">${tfsZh}</span></td>
-      <td>${patterns}</td><td class="${(best.latest_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(best.latest_change_pct >= 0 ? '+' : '')}${(best.latest_change_pct ?? 0).toFixed(2)}%</td><td class="${(best.tf_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(best.tf_change_pct >= 0 ? '+' : '')}${(best.tf_change_pct ?? 0).toFixed(2)}%</td>
+      <td>${patterns}</td><td class="${(best.latest_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(best.latest_change_pct >= 0 ? '+' : '')}${(best.latest_change_pct ?? 0).toFixed(2)}%</td><td class="${(best.tf_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(best.tf_change_pct >= 0 ? '+' : '')}${(best.tf_change_pct ?? 0).toFixed(2)}%</td><td class="${(best.month_change_pct ?? 0) >= 0 ? 'num-up' : 'num-down'}">${(best.month_change_pct >= 0 ? '+' : '')}${(best.month_change_pct ?? 0).toFixed(2)}%</td>
       <td>${maxVol}×</td><td>${best.close.toFixed(2)}</td>
       <td>${fmtCap(best.market_cap)}</td><td>${fmtCap(best.float_mcap)}</td>
       <td class="${ytdCls(best.ytd_change)}">${fmtYtd(best.ytd_change)}</td>
@@ -1765,7 +1769,7 @@ function closeSelftest() {
 }
 
 // ===================== 顶层功能切换 & 市场事件 =====================
-const EVENT_TITLES = { zt: '涨停板', dt: '跌停板', ladder: '连板天梯', lhb: '龙虎榜', hotspot: '题材热点', news: '每日新闻', market: '市场分析' };
+const EVENT_TITLES = { zt: '涨停板', dt: '跌停板', ladder: '连板天梯', lhb: '龙虎榜', hotspot: '题材热点', news: '每日新闻', market: '市场分析', ranking: '涨跌榜' };
 const SUB_TABS = {
   zt: [
     { key: 'board', zh: '封板涨停' },
@@ -1847,6 +1851,15 @@ function initSidebarCollapse() {
 
 async function loadEvent(tab) {
   document.getElementById('eventTitle').textContent = EVENT_TITLES[tab] || '';
+  // 涨跌榜不需要交易日选择器，单独渲染工具条
+  const dateBox = document.getElementById('eventDate');
+  if (dateBox) dateBox.style.display = (tab === 'ranking') ? 'none' : '';
+  if (tab === 'ranking') {
+    const sub = document.getElementById('eventSubTabs');
+    if (sub) { sub.classList.add('hidden'); sub.innerHTML = ''; }
+    loadRanking();
+    return;
+  }
   renderSubTabs(tab);
   const date = document.getElementById('eventDate').value || '';
   document.getElementById('eventStats').textContent = '加载中…';
@@ -1924,6 +1937,107 @@ async function loadEvent(tab) {
 }
 
 // 统一渲染事件数据（供 loadEvent 直连调用与缓存命中复用）
+// ---------------------------------------------------------------------------
+// 涨跌榜：按年 / 按月统计全市场区间涨跌幅，涨跌各取前 20
+// ---------------------------------------------------------------------------
+state.rankingPeriod = state.rankingPeriod || 'year';
+state.rankingKey = state.rankingKey || '';
+
+async function loadRanking() {
+  const statsEl = document.getElementById('eventStats');
+  const box = document.getElementById('eventContent');
+  statsEl.textContent = '正在统计全市场区间涨跌幅…';
+  box.innerHTML = '';
+  try {
+    const r = await fetchTimeout(API.ranking(state.rankingPeriod, state.rankingKey), {}, 120000);
+    const d = await r.json();
+    if (d.error) {
+      statsEl.textContent = d.error;
+      return;
+    }
+    // 后端会把不在可用范围里的 key 纠正为最新区间，这里回写保持一致
+    state.rankingKey = d.key;
+    state.rankingPool = d.pool || [];
+    renderRanking(d);
+  } catch (e) {
+    statsEl.textContent = `加载失败：${e.message || e}`;
+  }
+}
+
+function rankingTable(rows, up) {
+  if (!rows || !rows.length) return '<div class="rk-empty">无数据</div>';
+  const head = `<tr><th>#</th><th>代码</th><th>名称</th><th>板块</th><th>区间涨跌幅</th>
+    <th>期初（收盘）</th><th>期末（收盘）</th></tr>`;
+  const body = rows.map((x, i) => `
+    <tr class="clickable" data-code="${x.code}">
+      <td>${i + 1}</td>
+      <td class="cell-code">${x.code}</td>
+      <td>${x.name || '—'}</td>
+      <td><span class="tag tag-tf">${x.market_zh || '—'}</span></td>
+      <td class="${up ? 'num-up' : 'num-down'}">${x.pct >= 0 ? '+' : ''}${x.pct.toFixed(2)}%</td>
+      <td>${x.base_close.toFixed(2)}<span class="rk-dt">${x.base_dt.slice(5)}</span></td>
+      <td>${x.end_close.toFixed(2)}<span class="rk-dt">${x.end_dt.slice(5)}</span></td>
+    </tr>`).join('');
+  return `<table class="event-table rk-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+// 周期键 → 中文标签：2026 / 2026H1 / 2026Q3 / 2026-11
+function rkLabel(period, key) {
+  if (period === 'year') return `${key} 年`;
+  if (period === 'half') return `${key.slice(0, 4)} 年${key.slice(4) === 'H1' ? '上半年' : '下半年'}`;
+  if (period === 'quarter') return `${key.slice(0, 4)} 年 ${key.slice(4)}`;
+  return key;
+}
+
+function renderRanking(d) {
+  const statsEl = document.getElementById('eventStats');
+  const box = document.getElementById('eventContent');
+  const label = rkLabel(d.period, d.key);
+  const pool = d.pool || [];
+  const opts = pool.slice().reverse().map((k) =>
+    `<option value="${k}"${k === d.key ? ' selected' : ''}>${rkLabel(d.period, k)}</option>`).join('');
+  statsEl.innerHTML = `<b>${label}</b> · 覆盖 <b>${d.total}</b> 只 · 本地数据范围 ${d.from} ~ ${d.to}`;
+
+  const segs = [['year', '年度'], ['half', '半年'], ['quarter', '季度'], ['month', '月度']];
+  const segHtml = segs.map(([p, zh]) =>
+    `<button class="rk-btn ${d.period === p ? 'active' : ''}" data-p="${p}">${zh}</button>`).join('');
+  box.innerHTML = `
+    <div class="rk-bar">
+      <div class="rk-seg">${segHtml}</div>
+      <select id="rkSelect" class="rk-select">${opts}</select>
+      <span class="rk-hint">点击行可看 K 线 · 按本地前复权收盘价计算（高分红股用不复权），含停牌/退市整理股</span>
+    </div>
+    <div class="rk-tables">
+      <div class="rk-col">
+        <div class="rk-col-title num-up">涨幅前 20</div>
+        ${rankingTable(d.up, true)}
+      </div>
+      <div class="rk-col">
+        <div class="rk-col-title num-down">跌幅前 20</div>
+        ${rankingTable(d.down, false)}
+      </div>
+    </div>`;
+
+  box.querySelectorAll('.rk-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      const p = b.dataset.p;
+      if (p === state.rankingPeriod) return;
+      state.rankingPeriod = p;
+      state.rankingKey = '';        // 交由后端取该周期的最新区间
+      loadRanking();
+    });
+  });
+  const sel = document.getElementById('rkSelect');
+  if (sel) sel.addEventListener('change', () => { state.rankingKey = sel.value; loadRanking(); });
+  box.querySelectorAll('tr.clickable').forEach((tr) => {
+    tr.addEventListener('click', () => openRankingKline(tr.dataset.code));
+  });
+}
+
+function openRankingKline(code) {
+  if (typeof openKline === 'function') openKline(code, 'daily');
+}
+
 function renderEventData(tab, sub, data) {
   if (tab === 'zt') {
     if (sub === 'opened') renderOpened('up', data);

@@ -508,6 +508,25 @@ def sync_now():
 
 
 # ---------------------------------------------------------------------------
+# 涨跌榜（年度 / 月度区间涨跌幅）
+# ---------------------------------------------------------------------------
+@app.route("/api/ranking")
+def api_ranking():
+    """区间涨跌幅榜。参数：period=year|month，key=2026 或 2026-11，limit=20。"""
+    period = request.args.get("period", "month")
+    key = request.args.get("key", "")
+    try:
+        limit = int(request.args.get("limit", 20))
+    except (TypeError, ValueError):
+        limit = 20
+    try:
+        from .ranking import ranking as _ranking
+        return jsonify(_ranking(period, key, limit))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ---------------------------------------------------------------------------
 # 个股概念（题材板块）
 # ---------------------------------------------------------------------------
 @app.route("/api/concepts")

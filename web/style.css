@@ -904,3 +904,18 @@ body.params-locked input[type="checkbox"]:disabled { opacity: .6; cursor: not-al
 .update-result a:hover { text-decoration: underline; }
 .about-info { font-size: 12px; color: var(--text-dim); line-height: 1.9; font-family: ui-monospace, Consolas, monospace; }
 .about-info b { color: var(--text); font-weight: 500; }
+/* ===================== 涨跌榜 ===================== */
+.rk-bar { display: flex; align-items: center; gap: 12px; padding: 4px 2px 12px; flex-wrap: wrap; }
+.rk-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.rk-btn { background: transparent; border: 0; padding: 6px 14px; font-size: 13px; color: var(--text-dim); cursor: pointer; font-family: inherit; }
+.rk-btn.active { background: var(--accent); color: #fff; }
+.rk-select { background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; font-family: inherit; }
+.rk-hint { font-size: 12px; color: var(--text-faint); }
+.rk-tables { display: flex; gap: 16px; align-items: flex-start; }
+.rk-col { flex: 1; min-width: 0; }
+.rk-col-title { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+.rk-table { min-width: 0; }
+.rk-table td, .rk-table th { white-space: nowrap; }
+.rk-dt { color: var(--text-faint); font-size: 11px; margin-left: 4px; }
+.rk-empty { color: var(--text-faint); font-size: 13px; padding: 12px; }
+@media (max-width: 980px) { .rk-tables { flex-direction: column; } }

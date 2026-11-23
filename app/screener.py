@@ -30,6 +30,20 @@ from .data.universe import load_universe, Universe
 DIRECTION_ZH = {"bullish": "看涨", "bearish": "看跌", "neutral": "中性"}
 
 
+def _month_change_of(bars: List[Candle]) -> float:
+    """月内涨幅 = 最新收盘 / 上月最后一个交易日收盘 − 1（日线口径）。"""
+    if not bars or len(bars) < 2:
+        return 0.0
+    ym = bars[-1].dt[:7]
+    base = next((b for b in reversed(bars[:-1]) if b.dt[:7] != ym), None)
+    if base and base.close > 0:
+        return (bars[-1].close / base.close - 1) * 100
+    if bars[0].open > 0:
+        # 本月才上市：用上市首日开盘价作基准
+        return (bars[-1].close / bars[0].open - 1) * 100
+    return 0.0
+
+
 def _ytd_change(bars: List[Candle]) -> float:
     """年内涨幅：今年首个交易日至最新收盘的累计涨幅(%)。"""
     if not bars:
@@ -48,6 +62,13 @@ def _ytd_change(bars: List[Candle]) -> float:
 
 class ScanCancelled(Exception):
     """扫描被用户主动取消。"""
+
+
+# 扫描时从缓存里读取的最大根数（缓存本身可保留更长历史，供涨跌榜使用）
+#   daily 420  —— 覆盖 MA250 + 近一年涨停次数(245) + 月内涨幅基准
+#   weekly 200 —— 覆盖 120 根要求与 20 周趋势窗口
+#   monthly 140
+SCAN_KEEP = {"daily": 420, "weekly": 200, "monthly": 140}
 
 
 class Screener:
@@ -83,6 +104,7 @@ class Screener:
         """
         t0 = time.time()
         self._daily_chg = {}          # 日线最新涨跌幅缓存（跨级别共用，按需读取）
+        self._month_chg = {}          # 月内涨幅缓存（同上）
         timeframes = params.get("timeframes") or ["daily"]
         timeframes = [t for t in timeframes if t in config.TIMEFRAMES]
         if not timeframes:
@@ -247,11 +269,18 @@ class Screener:
             ytd = ytd_map.get(code)
             if limit_1y is None or ytd is None:
                 try:
-                    daily_bars = self._get_bars(code, "daily")
+                    # 第 2 阶段若已读过日线，直接复用（此前这里再读一次，全市场多花约 8 秒）
+                    daily_bars = (per_code_bars.get(code) or {}).get("daily") \
+                        or self._get_bars(code, "daily")
                     if limit_1y is None:
                         limit_1y = count_limit_up(daily_bars, code, name, days=245) if daily_bars else 0
                     if ytd is None:
                         ytd = _ytd_change(daily_bars) if daily_bars else 0.0
+                    # 这份日线同时用于「最新涨跌幅」「月内涨幅」，避免 _build_row 再读两遍
+                    if daily_bars:
+                        self._month_chg.setdefault(code, _month_change_of(daily_bars))
+                        self._daily_chg.setdefault(
+                            code, change_pct(daily_bars, len(daily_bars) - 1))
                 except Exception:
                     if limit_1y is None:
                         limit_1y = 0
@@ -347,7 +376,9 @@ class Screener:
           此处用默认 ttl 即可命中新鲜缓存。
         """
         ttl = None if not getattr(self, "sync", False) else 3600
-        cached = self.cache.get(code, tf, ttl=ttl)
+        # 缓存回补到 2020 年后单只日线约 1750 根；形态只判「最近连续窗口」，
+        # 年线/涨停次数/月内涨幅也只需最近一两年，按 tail 读取以免全量解析拖慢扫描。
+        cached = self.cache.get(code, tf, ttl=ttl, tail=SCAN_KEEP.get(tf))
         if cached is not None:
             return cached
         bars = self.source.get_bars(code, tf, config.KLINE_OFFSET)
@@ -371,6 +402,22 @@ class Screener:
         if code not in cache:
             db = self._get_bars(code, "daily")
             cache[code] = change_pct(db, len(db) - 1) if db and len(db) >= 2 else 0.0
+        return cache[code]
+
+    def _month_change(self, code: str) -> float:
+        """月内涨幅 = 最新收盘 / 上月最后一个交易日收盘 − 1（固定日线口径）。
+
+        与「涨跌幅（最新交易日）」「级别涨跌幅（当前级别）」是三个不同口径：
+        - 涨跌幅：今天涨了多少
+        - 级别涨跌幅：周线结果是本周、月线结果是本月
+        - 月内涨幅：不管是哪个级别，都回答"这个月到现在涨了多少"
+        只对命中股票调用，带缓存。
+        """
+        cache = getattr(self, "_month_chg", None)
+        if cache is None:
+            cache = self._month_chg = {}
+        if code not in cache:
+            cache[code] = _month_change_of(self._get_bars(code, "daily"))
         return cache[code]
 
     def _build_row(self, code, name, tf, m: PatternMatch, bars: List[Candle],
@@ -441,6 +488,7 @@ class Screener:
             volume_ratio_prev=round(vr_prev, 2),
             latest_change_pct=round(latest_chg, 2),
             tf_change_pct=round(tf_chg, 2),
+            month_change_pct=round(self._month_change(code), 2),
             close=price,
             change_pct=round(chg, 2),
             position=-1.0,

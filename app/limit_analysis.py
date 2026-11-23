@@ -70,14 +70,23 @@ def is_unsealed_down(c: Candle, prev_close: float, code: str, name: str = "") ->
 
 
 def count_limit_up(candles: List[Candle], code: str, name: str = "", days: int = None) -> int:
-    """近 days 根 K 线的涨停次数（days=None 统计全部）。"""
+    """近 days 根 K 线的涨停次数（days=None 统计全部）。
+
+    涨跌幅限制按「代码+名称」算一次即可（板块与 ST 判定与日期无关），
+    循环里只做一次乘加与取整 —— 原实现在每根 K 线里调 limit_pct，
+    全市场 4000+ 只 × 245 根时多花 6 秒以上。
+    """
     n = len(candles)
     if n < 2:
         return 0
+    pct = limit_pct(code, name)
     start = max(1, n - days) if days else 1
     cnt = 0
     for i in range(start, n):
-        if is_limit_up(candles[i], candles[i - 1].close, code, name):
+        pc = candles[i - 1].close
+        if pc <= 0:
+            continue
+        if round(candles[i].close, 2) >= round(pc * (1 + pct), 2) - 0.005:
             cnt += 1
     return cnt
 

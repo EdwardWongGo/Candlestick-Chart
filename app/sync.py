@@ -41,6 +41,12 @@ _SYNC_WORKERS = 8
 # 30 根日线 ≈ 6 周，可覆盖长假 + 多日未开工具；若间断更长，下面的断层检测会改拉全量。
 SYNC_LOOKBACK = 30
 
+# 各时间级别同步时保留的最大根数（不能按 MIN_BARS 截断！）
+# 背景：日线已回补到 2020 年（约 1750 根/只），旧实现写回 `merged[-MIN_BARS:]`
+# 会把 1750 根截成 260 根，一次同步就抹掉两年多的历史，涨跌榜当场失效
+# （2026-11-23 实测：一轮全市场同步后 4540 只被截回 260 根）。
+_KEEP_MAX = {"daily": 2600, "weekly": 800, "monthly": 400}
+
 # 复权口径一致性阈值：源返回的「同日期收盘价」与缓存相差超过该比例，判定两个源的
 # 价格基准不同（如通达信不复权 vs 腾讯前复权），此时增量续接会把两套基准拼进同一
 # 文件，跨除权日出现价格跳变 —— 必须改成全量覆盖。
@@ -96,6 +102,31 @@ def get_sync_status() -> dict:
 # ---------------------------------------------------------------------------
 # 增量同步
 # ---------------------------------------------------------------------------
+def _set_unadj_marker(code: str, on: bool):
+    """标记该股日线为不复权序列（供下次复权校验时沿用同一口径）。"""
+    try:
+        import os
+        from .data.cache import KlineCache
+        p = KlineCache()._path(code, "daily") + ".unadj"
+        if on:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("unadj")
+        elif os.path.exists(p):
+            os.remove(p)
+    except Exception:
+        pass
+
+
+def _unadj_marked(code: str) -> bool:
+    """该股日线是否用不复权序列（高分红股前复权早期价精度崩坏时的替代方案）。"""
+    try:
+        import os
+        from .data.cache import KlineCache
+        return os.path.exists(KlineCache()._path(code, "daily") + ".unadj")
+    except Exception:
+        return False
+
+
 def sync_incremental(codes: List[str], timeframes: List[str],
                      progress_cb: Optional[Callable[[int, int, str], None]] = None,
                      cancel_cb: Optional[Callable[[], bool]] = None,
@@ -145,13 +176,30 @@ def sync_incremental(codes: List[str], timeframes: List[str],
                 # 复权口径一致性：源返回的同日期收盘价与缓存对不上 → 两个源的价格基准不同，
                 # 增量续接会把两套基准拼进同一文件（跨除权日价格跳变），改用全量覆盖重写
                 mismatch = _price_mismatch(cached, latest)
-                if mismatch is not None and mismatch > PRICE_MISMATCH_TOL:
+                # 已标记为不复权序列的股票（高分红股前复权精度崩坏）跳过基准校验：
+                # 它与源的 qfq 必然"不一致"，但这是有意为之，不需要每次重拉
+                if (mismatch is not None and PRICE_MISMATCH_TOL < mismatch
+                        and not _unadj_marked(code)):
+                    # 日线缓存较深（已回补到 2020 年）时，一次 offset=300 的请求
+                    # 修不回同样深度，会把 1750 根换成 300 根。这里按分页拉回同等深度；
+                    # 高分红股用的是不复权序列（带 .unadj 标记），修复时保持同一口径。
+                    if tf == "daily" and len(cached) >= 600:
+                        try:
+                            from .backfill import fetch_series
+                            fq = "" if _unadj_marked(code) else "qfq"
+                            deep, _c, _e, used = fetch_series(code, fq=fq)
+                            if deep and len(deep) >= config.MIN_BARS.get(tf, 120):
+                                cache.set(code, tf, deep)
+                                _set_unadj_marker(code, used != "qfq")
+                                return "repaired"
+                        except Exception:
+                            pass
                     full = source.get_bars(code, tf, config.KLINE_OFFSET)
                     min_bars = config.MIN_BARS.get(tf, 120)
                     # 长度保护：源给不出与现有缓存相当的根数时宁可不覆盖，
                     # 否则 260 根会被 30 根覆盖，MA250 直接算不出来（越修越少）
                     if full and len(full) >= min(len(cached), min_bars):
-                        cache.set(code, tf, full[-min_bars:])
+                        cache.set(code, tf, full[-max(_KEEP_MAX.get(tf, 260), min_bars):])
                         return "repaired"
                     return "empty"
                 # 断层检测：若最近窗口的首根仍晚于缓存最后日期，说明「窗口没接上缓存尾」，
@@ -165,12 +213,13 @@ def sync_incremental(codes: List[str], timeframes: List[str],
                     # 周线/月线：同一周期只保留最新一根（未完成周期的 dt 会随拉取日变化，
                     # 直接追加会把同一周/月写成多根，导致 K 线图与形态识别错乱）
                     merged = dedupe_candles(cached + new_bars, tf)
-                    cache.set(code, tf, merged[-config.MIN_BARS.get(tf, 120):])
+                    # 保留全部历史（只做上限保护），不能按 MIN_BARS 截断
+                    cache.set(code, tf, merged[-_KEEP_MAX.get(tf, 260):])
                     return "synced"
             else:
                 bars = source.get_bars(code, tf, config.KLINE_OFFSET)
                 if bars:
-                    cache.set(code, tf, bars[-config.MIN_BARS.get(tf, 120):])
+                    cache.set(code, tf, bars[-_KEEP_MAX.get(tf, 260):])
                     return "synced"
                 return "empty"   # 数据源无返回（区别于“已最新”的 skip）
             return "skip"

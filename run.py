@@ -53,6 +53,17 @@ def run_web(port: int, open_browser: bool = True):
             webbrowser.open(url)
         threading.Thread(target=_open, daemon=True).start()
 
+    # 预热涨跌榜的月末索引（data/rank/*.json → 内存，约 3 秒）：
+    # 放到后台线程，用户点「涨跌榜」时直接秒开，不占启动时间
+    def _warm_ranking():
+        try:
+            from app.ranking import refresh
+            r = refresh()
+            print(f"[预热] 涨跌榜月末索引：{r['stocks']} 只 / {r['elapsed']}s", flush=True)
+        except Exception:
+            pass
+    threading.Thread(target=_warm_ranking, daemon=True).start()
+
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
 
 

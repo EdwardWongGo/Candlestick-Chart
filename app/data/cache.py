@@ -13,6 +13,7 @@ Author: HZQ
 from __future__ import annotations
 
 import csv
+import json
 import os
 import time
 from datetime import datetime
@@ -73,8 +74,13 @@ class KlineCache:
         return os.path.join(self.root, timeframe, f"{code}.meta")
 
     # ------------------------------------------------------------------
-    def get(self, code: str, timeframe: str, ttl: int = 3600) -> Optional[List[Candle]]:
-        """读取缓存；ttl 秒内有效返回数据，否则 None。ttl=None 时忽略有效期（供同步增量读取）。"""
+    def get(self, code: str, timeframe: str, ttl: int = 3600,
+            tail: Optional[int] = None) -> Optional[List[Candle]]:
+        """读取缓存；ttl 秒内有效返回数据，否则 None。ttl=None 时忽略有效期（供同步增量读取）。
+
+        tail: 只解析最后 N 行（升序尾段）。日线缓存回补到 2020 年后单文件约 1750 行，
+        筛选只需最近几百根，按行截断后再解析可省掉约 3/4 的 float 解析开销。
+        """
         p = self._path(code, timeframe)
         mp = self._meta_path(code, timeframe)
         if not os.path.exists(p):
@@ -88,26 +94,67 @@ class KlineCache:
             except OSError:
                 pass
 
+        # 只解析需要的尾段：tail 模式下直接从文件末尾 seek，不读整只 1750 行
+        # （全市场扫描要读上万次，整读 + splitlines 占了大头）
         candles: List[Candle] = []
-        with open(p, "r", encoding="utf-8") as f:
-            for row in csv.reader(f):
-                if not row or row[0] == "dt":
-                    continue
-                try:
-                    candles.append(Candle(
-                        dt=row[0],
-                        open=float(row[1]), high=float(row[2]),
-                        low=float(row[3]), close=float(row[4]),
-                        volume=float(row[5]),
-                    ))
-                except (ValueError, IndexError):
-                    continue
+        for line in self._read_rows(p, tail):
+            parts = line.split(",")
+            if len(parts) < 6:
+                continue
+            try:
+                candles.append(Candle(
+                    dt=parts[0],
+                    open=float(parts[1]), high=float(parts[2]),
+                    low=float(parts[3]), close=float(parts[4]),
+                    volume=float(parts[5]),
+                ))
+            except ValueError:
+                continue
         # 周线/月线按周期去重（防历史脏数据：同一周期被写成多根）
         candles = dedupe_candles(candles, timeframe)
         return candles if candles else None
 
+    def _read_rows(self, path: str, tail: Optional[int] = None) -> List[str]:
+        """读 CSV 的数据行（去掉表头）。tail 时从文件末尾 seek，只取最后 N 行。
+
+        单行约 40~60 字节（日期 10 + 5 个数字），按 48 字节/行估算并留余量；
+        首行可能被截断，直接丢弃。
+        """
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return []
+        if tail and tail > 0 and size > tail * 64 + 512:
+            approx = tail * 64 + 512
+            lines = []
+            while True:
+                try:
+                    with open(path, "rb") as f:
+                        f.seek(size - approx)
+                        chunk = f.read().decode("utf-8", "ignore")
+                except OSError:
+                    return []
+                lines = chunk.splitlines()
+                # 首行可能被截断；从末尾读时它本来就没有表头，必须丢掉
+                lines = lines[1:] if approx < size else lines
+                if len(lines) >= tail or approx >= size:
+                    break
+                approx = min(size, approx * 2)      # 行比预估的长，扩大窗口重读
+            return lines[-tail:]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return []
+        return lines[1:] if lines else []
+
     def set(self, code: str, timeframe: str, candles: List[Candle]):
-        """写入缓存（周线/月线写入前按周期去重）。"""
+        """写入缓存（周线/月线写入前按周期去重）。
+
+        日线同时更新月末索引 `data/rank/{code}.json`（涨跌榜用）：
+        所有写缓存的路径（同步、回补、扫描补拉）都经过这里，索引因此始终与 K 线同步，
+        涨跌榜不必每次重扫 320MB 日线，点开即出结果。
+        """
         if not candles:
             return
         candles = dedupe_candles(candles, timeframe)
@@ -117,6 +164,43 @@ class KlineCache:
             w.writerow(["dt", "open", "high", "low", "close", "volume"])
             for c in candles:
                 w.writerow([c.dt, c.open, c.high, c.low, c.close, c.volume])
+        if timeframe == "daily":
+            self.write_month_index(code, candles)
+
+    # ------------------------------------------------------------------
+    # 月末索引：涨跌榜只关心每月最后一个交易日的收盘，单只约 85 条
+    # ------------------------------------------------------------------
+    def rank_path(self, code: str) -> str:
+        return os.path.join(self.root, "rank", f"{code}.json")
+
+    def write_month_index(self, code: str, candles: List[Candle]):
+        """由日线 K 线生成月末索引并落盘。"""
+        rows = []
+        cur = None
+        for c in candles:
+            ym = c.dt[:7]
+            if cur is None or cur[0] != ym:
+                cur = [ym, c.dt, c.close, 1]
+                rows.append(cur)
+            else:
+                cur[1] = c.dt
+                cur[2] = c.close
+                cur[3] += 1
+        self.write_month_rows(code, rows)
+
+    def write_month_rows(self, code: str, rows: List[list]):
+        """直接写入月末索引 [[月, 月末日期, 收盘, 当月交易日数], ...]。"""
+        if not rows:
+            return
+        try:
+            p = self.rank_path(code)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rows, f, separators=(",", ":"))
+            os.replace(tmp, p)
+        except Exception:
+            pass
 
     def is_fresh(self, code: str, timeframe: str, ttl: int = 3600) -> bool:
         """是否命中有效缓存。"""

@@ -523,10 +523,11 @@ def _write_fq(code: str, fq: str):
 
 def _tencent_symbol(code: str) -> str:
     c = str(code).zfill(6)
+    # 北交所：43/83/87/88 开头 + 新号段 920（2024 年起启用，不能按 9 归到上证）
+    if c.startswith(("4", "8", "92")):
+        return "bj" + c
     if c.startswith(("6", "9")):
         return "sh" + c
-    if c.startswith(("4", "8")):
-        return "bj" + c
     return "sz" + c
 
 
@@ -667,10 +668,10 @@ def get_full_bars(code: str, timeframe: str = "daily") -> List[Candle]:
 def _market_prefix(code: str) -> str:
     """6 位代码 → 市场前缀（sh/sz/bj）。"""
     c = str(code).zfill(6)
+    if c.startswith(("4", "8", "92")):     # 北交所含 920 新号段
+        return "bj"
     if c.startswith(("6", "9")):
         return "sh"
-    if c.startswith("8") or c.startswith("4"):
-        return "bj"
     return "sz"
 
 
