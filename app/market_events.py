@@ -146,6 +146,37 @@ def _fetch_limit_pool(dpt: str, date_yyyymmdd: str):
         return [], ""
 
 
+# ---------------------------------------------------------------------------
+# 涨跌停池与涨停原因缓存
+#   涨停板 / 连板天梯 / 涨停简图 / 异动解析 / 封板率 / 打开 六个接口共用同一份池子，
+#   原先每次调用都重新请求东财（0.3~1.2 秒，且 0.8 秒串行节流会把请求推到 1 秒以上），
+#   切一次 Tab 就要重下 17KB。TTL 15 秒：既能吸收来回切换，又不至于把盘中变化的
+#   涨停家数、封单额冻太久。
+# ---------------------------------------------------------------------------
+_POOL_TTL = 15.0
+_reason_ttl = 15.0
+
+
+def _pool_cached(dpt: str, ymd: str):
+    key = ("pool", dpt, ymd)
+    ent = _board_cache.get(key)
+    if ent and time.time() - ent[0] < _POOL_TTL:
+        return ent[1]
+    val = _fetch_limit_pool(dpt, ymd)
+    _board_cache[key] = (time.time(), val)
+    return val
+
+
+def _reason_cached(date_dashed: str) -> dict:
+    key = ("reason", date_dashed)
+    ent = _board_cache.get(key)
+    if ent and time.time() - ent[0] < _reason_ttl:
+        return ent[1]
+    val = fetch_reasons(date_dashed)
+    _board_cache[key] = (time.time(), val)
+    return val
+
+
 def _pool_to_stocks(pool: List[dict], reason_map: dict) -> List[dict]:
     """把原始 pool 转成前端友好字段，并合并涨停原因。"""
     stocks = []
@@ -197,9 +228,9 @@ def get_limit_board(direction: str, date_dashed: str = None) -> dict:
     date_dashed = date_dashed or latest_trade_date()
     ymd = _to_yyyymmdd(date_dashed)
     dpt = "wz.ztzt" if direction == "up" else "wz.dtzt"
-    pool, qdate = _fetch_limit_pool(dpt, ymd)
+    pool, qdate = _pool_cached(dpt, ymd)
     actual = _yyyymmdd_to_dashed(qdate) if qdate else date_dashed
-    reason_map = fetch_reasons(actual) if direction == "up" else {}
+    reason_map = _reason_cached(actual) if direction == "up" else {}
     stocks = _pool_to_stocks(pool, reason_map)
     # 涨停板附加 一年/半年/一月涨停次数（本地日线推导）。
     # 该统计依赖通达信本地 K 线，失败时不应影响涨停板主数据，降级为 None。
@@ -221,9 +252,9 @@ def get_lan_board(date_dashed: str = None) -> dict:
     """烂板：涨停池中炸板(开板)过的股票（zbc>0），含首次上板时间与炸板次数。"""
     date_dashed = date_dashed or latest_trade_date()
     ymd = _to_yyyymmdd(date_dashed)
-    pool, qdate = _fetch_limit_pool("wz.ztzt", ymd)
+    pool, qdate = _pool_cached("wz.ztzt", ymd)
     actual = _yyyymmdd_to_dashed(qdate) if qdate else date_dashed
-    reason_map = fetch_reasons(actual)
+    reason_map = _reason_cached(actual)
     # 烂板 = 炸板次数 > 0（最终仍封板）
     broken = [s for s in pool if (s.get("zbc") or 0) > 0]
     stocks = _pool_to_stocks(broken, reason_map)
@@ -240,9 +271,9 @@ def get_ladder(date_dashed: str = None) -> dict:
     """连板天梯：按连板数分组（首板/2板/3板/…N板），每组仅保留核心字段。"""
     date_dashed = date_dashed or latest_trade_date()
     ymd = _to_yyyymmdd(date_dashed)
-    pool, qdate = _fetch_limit_pool("wz.ztzt", ymd)
+    pool, qdate = _pool_cached("wz.ztzt", ymd)
     actual = _yyyymmdd_to_dashed(qdate) if qdate else date_dashed
-    reason_map = fetch_reasons(actual)
+    reason_map = _reason_cached(actual)
     stocks = _pool_to_stocks(pool, reason_map)
 
     # 按连板数分组，每组仅保留 代码/名称/连板数/所属题材
@@ -282,9 +313,9 @@ def get_limit_picture(date_dashed: str = None) -> dict:
     """
     date_dashed = date_dashed or latest_trade_date()
     ymd = _to_yyyymmdd(date_dashed)
-    pool, qdate = _fetch_limit_pool("wz.ztzt", ymd)
+    pool, qdate = _pool_cached("wz.ztzt", ymd)
     actual = _yyyymmdd_to_dashed(qdate) if qdate else date_dashed
-    reason_map = fetch_reasons(actual)
+    reason_map = _reason_cached(actual)
     stocks = _pool_to_stocks(pool, reason_map)
 
     # 按题材（东财行业）聚类；行业为空时用涨停原因首词兜底，仍空归「其他」
@@ -327,10 +358,10 @@ def get_action_analysis(date_dashed: str = None) -> dict:
     today = date_dashed or latest_trade_date()
     ymd = _to_yyyymmdd(today)
 
-    up_pool, up_qdate = _fetch_limit_pool("wz.ztzt", ymd)
-    down_pool, _ = _fetch_limit_pool("wz.dtzt", ymd)
+    up_pool, up_qdate = _pool_cached("wz.ztzt", ymd)
+    down_pool, _ = _pool_cached("wz.dtzt", ymd)
     actual = _yyyymmdd_to_dashed(up_qdate) if up_qdate else today
-    reason_map = fetch_reasons(actual)
+    reason_map = _reason_cached(actual)
     up_stocks = _pool_to_stocks(up_pool, reason_map)
     down_stocks = _pool_to_stocks(down_pool, {})
 
@@ -346,7 +377,7 @@ def get_action_analysis(date_dashed: str = None) -> dict:
 
     # 晋级率：今日 N 连板 / 昨日 (N-1) 连板
     yesterday = _prev_trade_date(actual)
-    y_pool, _ = _fetch_limit_pool("wz.ztzt", _to_yyyymmdd(yesterday))
+    y_pool, _ = _pool_cached("wz.ztzt", _to_yyyymmdd(yesterday))
     y_stocks = _pool_to_stocks(y_pool, {})
     promotion = []
     for b in range(2, 7):
@@ -795,23 +826,43 @@ def _universe_names(codes: List[str]) -> dict:
         return {}
 
 
+# 单只股票的涨停次数缓存：{code: (算出来的日期, (1y, 6m, 1m))}
+# 统计只依赖「截至今日收盘」的日线，同一天内不会变；盘中新涨停也不会改变历史次数。
+# 命中后 65 只的统计从 ~0.5 秒（65 次读盘）降到 ~0。
+_limit_stat_cache: dict = {}
+
+
 def _add_limit_stats(stocks: List[dict]) -> List[dict]:
     """给涨停板股票附加 一年/半年/一月涨停次数（本地日线推导）。
 
     当本地 K 线源不可用时（连续多只取不到 K 线）快速熔断，避免逐只重复超时等待。
+
+    北交所 920 号段（2024 年起的新代码）本地缓存与通达信都取不到，
+    逐只去拉要白等一次网络往返（实测 0.3~2 秒/只），这里直接跳过标记为 None。
     """
+    today = datetime.now().strftime("%Y-%m-%d")
     empty_streak = 0
     for s in stocks:
-        if empty_streak >= 3:
+        code = s["code"]
+        if empty_streak >= 3 or str(code).startswith("920"):
             s["limit_1y"] = s["limit_6m"] = s["limit_1m"] = None
             continue
-        bars = _get_daily_bars(s["code"])
+        ent = _limit_stat_cache.get(code)
+        if ent and ent[0] == today:
+            s["limit_1y"], s["limit_6m"], s["limit_1m"] = ent[1]
+            continue
+        bars = _get_daily_bars(code)
         name = s.get("name", "")
         if bars and len(bars) >= 2:
             empty_streak = 0
-            s["limit_1y"] = la.count_limit_up(bars, s["code"], name, days=245)
-            s["limit_6m"] = la.count_limit_up(bars, s["code"], name, days=122)
-            s["limit_1m"] = la.count_limit_up(bars, s["code"], name, days=21)
+            v1y = la.count_limit_up(bars, code, name, days=245)
+            v6m = la.count_limit_up(bars, code, name, days=122)
+            v1m = la.count_limit_up(bars, code, name, days=21)
+            s["limit_1y"], s["limit_6m"], s["limit_1m"] = v1y, v6m, v1m
+            # 缓存上限保护：只留当天算过的，避免长时间运行后无限增长
+            if len(_limit_stat_cache) > 8000:
+                _limit_stat_cache.clear()
+            _limit_stat_cache[code] = (today, (v1y, v6m, v1m))
         else:
             empty_streak += 1
             s["limit_1y"] = s["limit_6m"] = s["limit_1m"] = None
@@ -870,7 +921,11 @@ def get_unsealed(direction: str = "up", date_dashed: str = None) -> dict:
 
     results = []
     for code in codes:
-        bars = _get_daily_bars(code)
+        # 未封板只看最近两根，按 tail 读（整只 1750 根全量解析要 9ms/只，
+        # 全市场 5214 只就是 36 秒，这是页面卡顿的主因）
+        bars = _cache.get(code, "daily", ttl=None, tail=3)
+        if not bars or len(bars) < 2:
+            bars = _get_daily_bars(code)
         if not bars or len(bars) < 2:
             continue
         # 定位目标日期索引（默认取最新一根）

@@ -65,10 +65,13 @@ class ScanCancelled(Exception):
 
 
 # 扫描时从缓存里读取的最大根数（缓存本身可保留更长历史，供涨跌榜使用）
-#   daily 420  —— 覆盖 MA250 + 近一年涨停次数(245) + 月内涨幅基准
+#   daily 420  —— 覆盖 MA250 + 近一月涨停次数(21) + 年内涨幅/月内涨幅基准
 #   weekly 200 —— 覆盖 120 根要求与 20 周趋势窗口
 #   monthly 140
 SCAN_KEEP = {"daily": 420, "weekly": 200, "monthly": 140}
+
+# 「近一月涨停次数」的回看根数（约 21 个交易日 ≈ 1 个自然月）
+LIMIT_UP_WINDOW = 21
 
 
 class Screener:
@@ -96,7 +99,7 @@ class Screener:
           above_ma250: 是否要求最新价在年线（MA250）之上
           custom_codes: 导入的自定义股票代码列表（优先于本地股票池）
           sync:        是否在筛选前先同步服务器最新数据到本地（勾选「同步服务器数据」）
-          limit_up_count_min: 近一年涨停次数下限（None=不限）
+          limit_up_count_min: 近一月涨停次数下限（None=不限，回看 21 个交易日）
 
         cancel_cb: 取消回调，返回 True 时中断扫描并抛 ScanCancelled。
 
@@ -116,7 +119,7 @@ class Screener:
         exclude_st = params.get("exclude_st", True)
         sync = params.get("sync", False)                     # 是否筛选前同步服务器数据
         self.sync = sync                                     # 供 _get_bars 决定缓存读取策略
-        limit_up_count_min = params.get("limit_up_count_min")  # 近一年涨停次数下限
+        limit_up_count_min = params.get("limit_up_count_min")  # 近一月涨停次数下限
 
         # 1. 股票池（导入的自定义代码优先，否则统一用本地全市场列表）
         #    注意：用 is not None 区分「未传」(None) 与「传入空列表」(应返回空结果)
@@ -151,7 +154,7 @@ class Screener:
             if sync_status.get("cancelled"):
                 raise ScanCancelled()
 
-        # 1.1b 近一年涨停次数预筛（基于日线推导，可与其他条件自由组合）
+        # 1.1b 近一月涨停次数预筛（基于日线推导，可与其他条件自由组合）
         limit_1y_map: Dict[str, int] = {}
         ytd_map: Dict[str, float] = {}      # 年内涨幅缓存（命中股票才拉日线计算）
         if limit_up_count_min is not None:
@@ -159,7 +162,7 @@ class Screener:
             total = len(codes)
             for idx, c in enumerate(codes):
                 bars = self._get_bars(c, "daily")
-                cnt = count_limit_up(bars, c, names.get(c, ""), days=245) if bars else 0
+                cnt = count_limit_up(bars, c, names.get(c, ""), days=LIMIT_UP_WINDOW) if bars else 0
                 limit_1y_map[c] = cnt
                 if cnt >= limit_up_count_min:
                     kept.append(c)
@@ -264,7 +267,7 @@ class Screener:
             matched_tfs = [tf for tf in timeframes if per_code_matches.get(code, {}).get(tf)]
             if not matched_tfs:
                 continue
-            # 近一年涨停次数 + 年内涨幅（本地日线推导）—— 仅命中股票才拉日线
+            # 近一月涨停次数 + 年内涨幅（本地日线推导）—— 仅命中股票才拉日线
             limit_1y = limit_1y_map.get(code)
             ytd = ytd_map.get(code)
             if limit_1y is None or ytd is None:
@@ -273,7 +276,7 @@ class Screener:
                     daily_bars = (per_code_bars.get(code) or {}).get("daily") \
                         or self._get_bars(code, "daily")
                     if limit_1y is None:
-                        limit_1y = count_limit_up(daily_bars, code, name, days=245) if daily_bars else 0
+                        limit_1y = count_limit_up(daily_bars, code, name, days=LIMIT_UP_WINDOW) if daily_bars else 0
                     if ytd is None:
                         ytd = _ytd_change(daily_bars) if daily_bars else 0.0
                     # 这份日线同时用于「最新涨跌幅」「月内涨幅」，避免 _build_row 再读两遍

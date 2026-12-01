@@ -38,7 +38,6 @@
   <nav class="tabs" id="mainTabs">
     <div class="tab active" data-tab="screener">📊 形态筛选</div>
     <div class="tab" data-tab="zt">📈 涨停板</div>
-    <div class="tab" data-tab="dt">📉 跌停板</div>
     <div class="tab" data-tab="ladder">🪜 连板天梯</div>
     <div class="tab" data-tab="lhb">🐉 龙虎榜</div>
     <div class="tab" data-tab="market">📊 市场分析</div>
@@ -138,7 +137,7 @@
           <label class="check extra-item" data-extra="exclude_st"><input type="checkbox" id="excludeSt" checked> 剔除 ST</label>
         </div>
         <div class="field extra-item" data-extra="limit_up_count_min">
-          <label>近一年涨停次数 ≥</label>
+          <label>近一月涨停次数 ≥</label>
           <input type="number" id="limitUpCountMin" step="1" min="0" placeholder="不限">
         </div>
         <div class="field extra-item" data-extra="volume_min">
@@ -263,7 +262,7 @@
               <th class="sortable" data-key="market_cap">总市值</th>
               <th class="sortable" data-key="float_mcap">流通市值</th>
               <th class="sortable" data-key="ytd_change">年内涨幅</th>
-              <th class="sortable" data-key="limit_1y">年涨停</th>
+              <th class="sortable" data-key="limit_1y" title="近 21 个交易日（约一个月）的涨停次数">月涨停</th>
               <th class="sortable" data-key="resonance">共振</th>
             </tr>
           </thead>
@@ -305,7 +304,7 @@
     <div class="report-list" id="reportList"></div>
   </div>
 
-  <!-- ===================== 市场事件面板（涨停/跌停/连板/龙虎榜 共用） ===================== -->
+  <!-- ===================== 市场事件面板（涨停/连板/龙虎榜 共用） ===================== -->
   <div class="event-panel hidden" id="eventPanel">
     <div class="event-toolbar">
       <div class="event-title" id="eventTitle">涨停板</div>

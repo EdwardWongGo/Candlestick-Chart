@@ -21,7 +21,6 @@ const API = {
   board: (kind, date) => `/api/board/${kind}${date ? '?date=' + date : ''}`,
   actionAnalysis: (date) => `/api/action-analysis${date ? '?date=' + date : ''}`,
   ladder: (date) => `/api/ladder${date ? '?date=' + date : ''}`,
-  ladderDown: () => '/api/ladder-down',
   dragonTiger: (date) => `/api/dragon-tiger${date ? '?date=' + date : ''}`,
   dragonTigerBoard: (kind, date) => `/api/dragon-tiger/board/${kind}${date ? '?date=' + date : ''}`,
   dragonTigerSeats: (code, date) => `/api/dragon-tiger/${code}${date ? '?date=' + date : ''}`,
@@ -70,7 +69,7 @@ const state = {
   marketIdx: 'sh000001', // 市场分析：当前指数
   marketTf: 'day',       // 市场分析：日/周/月
   marketChart: null,     // 市场分析 K 线图实例
-  eventCache: {},        // 事件数据缓存：{tab:sub:date -> data}（涨停/跌停/连板/题材）
+  eventCache: {},        // 事件数据缓存：{tab:sub:date -> data}（涨停/连板/题材）
   customCodes: [],       // 导入的自定义股票代码
   importNames: {},       // 导入代码的名称
   historyPool: null,     // 选中历史结果后的二次筛选股票池（仅限该批股票，null=全市场）
@@ -1769,7 +1768,7 @@ function closeSelftest() {
 }
 
 // ===================== 顶层功能切换 & 市场事件 =====================
-const EVENT_TITLES = { zt: '涨停板', dt: '跌停板', ladder: '连板天梯', lhb: '龙虎榜', hotspot: '题材热点', news: '每日新闻', market: '市场分析', ranking: '涨跌榜' };
+const EVENT_TITLES = { zt: '涨停板', ladder: '连板天梯', lhb: '龙虎榜', hotspot: '题材热点', news: '每日新闻', market: '市场分析', ranking: '涨跌榜' };
 const SUB_TABS = {
   zt: [
     { key: 'board', zh: '封板涨停' },
@@ -1777,11 +1776,7 @@ const SUB_TABS = {
     { key: 'picture', zh: '涨停简图' },
     { key: 'action', zh: '异动解析' },
   ],
-  dt: [
-    { key: 'board', zh: '封板跌停' },
-    { key: 'opened', zh: '跌停打开' },
-  ],
-  ladder: [{ key: 'up', zh: '涨停连板' }, { key: 'down', zh: '跌停连板' }],
+  ladder: [{ key: 'up', zh: '涨停连板' }],
   lhb: [
     { key: 'all', zh: '全部上榜' },
     { key: 'institution', zh: '机构榜' },
@@ -1865,24 +1860,26 @@ async function loadEvent(tab) {
   document.getElementById('eventStats').textContent = '加载中…';
   document.getElementById('eventContent').innerHTML = '';
   const sub = state.eventSub;
-  // 缓存机制：涨停/跌停/连板/题材热点 按「tab+子页+日期」缓存，再次选择相同日期直接读缓存（避免重复请求）
-  const cacheable = ['zt', 'dt', 'ladder', 'hotspot'].includes(tab);
+  // 缓存机制：涨停/连板/题材热点 按「tab+子页+日期」缓存，再次选择相同日期直接读缓存（避免重复请求）
+  const cacheable = ['zt', 'ladder', 'hotspot'].includes(tab);
   const cacheKey = `${tab}:${sub}:${date || 'today'}`;
   if (cacheable && state.eventCache && state.eventCache[cacheKey]) {
     renderEventData(tab, sub, state.eventCache[cacheKey]);
     return;
   }
-  // 涨停/跌停「打开（未封板）」需全市场扫描本地日线，提示耗时较长
-  if ((tab === 'zt' || tab === 'dt') && sub === 'opened') {
+  // 涨停「打开（未封板）」需全市场扫描本地日线，提示耗时较长
+  if (tab === 'zt' && sub === 'opened') {
     document.getElementById('eventStats').textContent = '正在扫描全市场本地数据推导未封板，约需 1 分钟，请稍候…';
   }
   try {
-    // 涨停/跌停：标题旁内联展示今日封板率统计（随行情实时更新）
-    if (tab === 'zt' || tab === 'dt') {
-      const dir = tab === 'zt' ? 'up' : 'down';
-      try {
-        renderTitleSealRate(dir, await (await fetchTimeout(API.sealRate(dir))).json());
-      } catch (e) { clearTitleSealRate(); }
+    // 涨停：标题旁内联展示今日封板率统计（随行情实时更新）
+    // 注意：串行 await 会在这一个请求上多等一轮 RTT（连板天梯没有这一项，所以显得慢）
+    if (tab === 'zt') {
+      const sealP = fetchTimeout(API.sealRate('up'))
+        .then((r) => r.json())
+        .catch(() => { clearTitleSealRate(); return null; });
+      const sealData = await sealP;
+      if (sealData) renderTitleSealRate('up', sealData);
     } else {
       clearTitleSealRate();
     }
@@ -1897,14 +1894,8 @@ async function loadEvent(tab) {
       } else {
         data = await (await fetchTimeout(API.board('zt', date))).json();
       }
-    } else if (tab === 'dt') {
-      data = sub === 'opened'
-        ? await (await fetchTimeout(API.opened('down'), {}, 90000)).json()
-        : await (await fetchTimeout(API.board('dt', date))).json();
     } else if (tab === 'ladder') {
-      data = sub === 'down'
-        ? await (await fetchTimeout(API.ladderDown())).json()
-        : await (await fetchTimeout(API.ladder(date))).json();
+      data = await (await fetchTimeout(API.ladder(date))).json();
     } else if (tab === 'lhb') {
       data = (sub === 'institution' || sub === 'hotmoney')
         ? await (await fetchTimeout(API.dragonTigerBoard(sub, date))).json()
@@ -2040,16 +2031,12 @@ function openRankingKline(code) {
 
 function renderEventData(tab, sub, data) {
   if (tab === 'zt') {
-    if (sub === 'opened') renderOpened('up', data);
+    if (sub === 'opened') renderOpened(data);
     else if (sub === 'picture') renderPicture(data);
     else if (sub === 'action') renderActionAnalysis(data);
-    else renderBoard('zt', data);
-  } else if (tab === 'dt') {
-    if (sub === 'opened') renderOpened('down', data);
-    else renderBoard('dt', data);
+    else renderBoard(data);
   } else if (tab === 'ladder') {
-    if (sub === 'down') renderLadder(data, true);
-    else renderLadder(data, false);
+    renderLadder(data);
   } else if (tab === 'lhb') {
     if (sub === 'institution') renderInstitutionBoard(data);
     else if (sub === 'hotmoney') renderHotMoneyBoard(data);
@@ -2063,17 +2050,17 @@ function renderEventData(tab, sub, data) {
   }
 }
 
-// 涨停/跌停排序状态（除代码/名称/原因外全字段可排）
+// 涨停板排序状态（除代码/名称/原因外全字段可排）
 let btSortKey = null, btSortDesc = true;
 
-function renderBoard(kind, d) {
+function renderBoard(d) {
   document.getElementById('eventStats').innerHTML =
     `<b>${d.date}</b> · 共 <b>${d.count}</b> 只（点击列头排序，除代码/名称/原因外均可）`;
-  renderBoardTable(kind, d);
+  renderBoardTable('zt', d);
 }
 
 function renderBoardTable(kind, d) {
-  const isUp = kind === 'zt';
+  const isUp = true;          // 只剩涨停板（跌停板已移除）
   const hasLimitCount = isUp;
   const stocks = [...(d.stocks || [])];
   // 排序字段映射：数值→数值，时间→字符串（HH:MM:SS 字符串序=时间序），文本→拼音
@@ -2268,11 +2255,10 @@ function renderActionAnalysis(d) {
   });
 }
 
-function renderLadder(d, isDown = false) {
-  const title = isDown ? '跌停连板' : '涨停连板';
-  const color = isDown ? C_DOWN : C_UP;
+function renderLadder(d) {
+  const color = C_UP;
   document.getElementById('eventStats').innerHTML =
-    `<b>${d.date}</b> · ${title} <b>${d.total}</b> 只 · 最高 <b style="color:${color}">${d.height}连板</b>`;
+    `<b>${d.date}</b> · 涨停连板 <b>${d.total}</b> 只 · 最高 <b style="color:${color}">${d.height}连板</b>`;
   const html = (d.ladder || []).map((g) => {
     const cards = g.stocks.map((s) => `
       <div class="ladder-stock" data-code="${s.code}">
@@ -2803,11 +2789,11 @@ function renderNewsList(d, kw) {
   });
 }
 
-// ===================== 涨停/跌停 封板率（标题旁内联）/ 打开 =====================
+// ===================== 涨停 封板率（标题旁内联）/ 打开 =====================
 function renderTitleSealRate(dir, d) {
   const el = document.getElementById('eventTitleStats');
   if (!el) return;
-  const kw = dir === 'up' ? '涨停' : '跌停';
+  const kw = '涨停';
   const fmt = (s) => {
     const t = s || {};
     return `今日${kw}数${t.board_count ?? 0}，${kw}打开${t.opened_count ?? 0}，封板率${t.seal_rate != null ? t.seal_rate + '%' : '—'}`;
@@ -2823,8 +2809,8 @@ function clearTitleSealRate() {
   if (el) el.innerHTML = '';
 }
 
-function renderOpened(dir, d) {
-  const kw = dir === 'up' ? '涨停打开' : '跌停打开';
+function renderOpened(d) {
+  const kw = '涨停打开';
   const rowsOf = (s) => (s && s.stocks || []).map((r) => {
     const chgCls = r.change_pct >= 0 ? 'num-up' : 'num-down';
     return `<tr class="clickable" data-code="${r.code}">
@@ -2839,7 +2825,7 @@ function renderOpened(dir, d) {
       <table class="event-table"><thead><tr><th>代码</th><th>名称</th><th>板块</th><th>涨跌幅</th><th>收盘价</th></tr></thead><tbody>${rows || empty}</tbody></table>
     </div>`;
   };
-  document.getElementById('eventStats').innerHTML = `${kw} = 盘中触及${dir === 'up' ? '涨停' : '跌停'}但收盘未封住`;
+  document.getElementById('eventStats').innerHTML = `${kw} = 盘中触及涨停但收盘未封住`;
   document.getElementById('eventContent').innerHTML = section('今日', d.today);
   document.querySelectorAll('#eventContent tr[data-code]').forEach((tr) => {
     tr.addEventListener('click', () => openKline(tr.dataset.code, 'daily'));

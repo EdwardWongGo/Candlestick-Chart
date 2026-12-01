@@ -751,7 +751,7 @@ def export_csv():
     fieldnames = [
         "股票代码", "股票名称", "市场板块", "所属级别", "形态名称", "形态英文",
         "信号强度", "放量倍数", "现价",
-        "年内涨幅%", "近一年涨停次数", "多级别共振",
+        "年内涨幅%", "近一月涨停次数", "多级别共振",
     ]
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -767,7 +767,8 @@ def export_csv():
         ])
 
     data = buf.getvalue()
-    fname = f"A股蜡烛图形态筛选_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    stock_count = len({r.get("code") for r in results if r.get("code")})
+    fname = f"A股蜡烛图形态筛选_{stock_count}只_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
     mem = io.BytesIO()
     mem.write("\ufeff".encode("utf-8"))   # BOM，保证 Excel 正确识别 UTF-8
     mem.write(data.encode("utf-8"))
@@ -800,7 +801,8 @@ def export_ebk():
     lines = [to_ebk_code(c) for c in codes]
     lines = [ln for ln in lines if ln]
     content = "\r\n".join(lines) + "\r\n"
-    fname = f"A股筛选_{datetime.now().strftime('%Y%m%d_%H%M%S')}.EBK"
+    # 文件名带上导出只数，方便与导入后的自选股数量核对
+    fname = f"A股筛选_{len(lines)}只_{datetime.now().strftime('%Y%m%d_%H%M%S')}.EBK"
     mem = io.BytesIO()
     mem.write(content.encode("utf-8"))   # 纯数字内容，UTF-8/ASCII 兼容
     mem.seek(0)
