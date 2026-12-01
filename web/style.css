@@ -166,6 +166,9 @@ body {
 .action-lbl { font-size: 11px; color: var(--text-dim); margin-top: 4px; }
 .action-section { display: flex; flex-direction: column; gap: 8px; }
 .action-sec-title { font-size: 13px; font-weight: 600; color: var(--text); border-left: 3px solid var(--accent); padding-left: 8px; }
+/* 异动解析内嵌的题材热点（原「题材热点」页并入） */
+.action-themes { display: flex; flex-wrap: wrap; gap: 10px; }
+.action-themes .theme-group { margin: 0; flex: 1 1 300px; min-width: 260px; }
 .action-promos { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .action-promo { font-size: 12px; color: var(--text-dim); }
 .action-ladders { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }

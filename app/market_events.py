@@ -355,6 +355,8 @@ def get_action_analysis(date_dashed: str = None) -> dict:
     晋级率 = 今日 N 连板数 ÷ 昨日 (N-1) 连板数（跨日对比昨日涨停池）；
     一字板 = 集合竞价即封板（fbt=09:25:00）且全天无炸板（zbc=0）。
     """
+    from collections import Counter, defaultdict
+
     today = date_dashed or latest_trade_date()
     ymd = _to_yyyymmdd(today)
 
@@ -393,6 +395,23 @@ def get_action_analysis(date_dashed: str = None) -> dict:
     one_word_up = [s for s in up_stocks if s["first_time"] == "09:25:00" and (s["break_count"] or 0) == 0]
     one_word_down = [s for s in down_stocks if s["first_time"] == "09:25:00" and (s["break_count"] or 0) == 0]
 
+    # 题材热点：复用同一份涨停池 + 涨停原因，按题材聚合（原「题材热点」页已并入这里）
+    tag_count = Counter()
+    tag_stocks = defaultdict(list)
+    for s in up_stocks:
+        for t in [x.strip() for x in (s.get("reason") or "").split("+") if x.strip()]:
+            tag_count[t] += 1
+            tag_stocks[t].append({
+                "code": s["code"], "name": s["name"],
+                "change_pct": s["change_pct"], "boards": s["boards"],
+                "first_time": s["first_time"], "market_zh": s["market_zh"],
+            })
+    themes = []
+    for tag, n in tag_count.most_common():
+        if n < 2:              # 入选门槛：单题材当日 >= 2 只涨停股
+            break
+        themes.append({"name": tag, "count": n, "stocks": tag_stocks[tag][:12]})
+
     # 连板梯队（含断层）
     ladder_gap = []
     for b in sorted({s["boards"] for s in up_stocks if (s["boards"] or 0) >= 1}, reverse=True):
@@ -410,6 +429,7 @@ def get_action_analysis(date_dashed: str = None) -> dict:
         "promotion": promotion,
         "one_word": {"up": one_word_up, "down": one_word_down},
         "ladder_gap": ladder_gap,
+        "themes": themes,
     }
 
 

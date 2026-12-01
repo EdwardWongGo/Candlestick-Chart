@@ -29,7 +29,6 @@ const API = {
   concepts: (codes) => `/api/concepts?codes=${encodeURIComponent(codes)}`,
   ranking: (period, key, limit = 20) =>
     `/api/ranking?period=${period}&key=${encodeURIComponent(key || '')}&limit=${limit}`,
-  hotspot: (date) => `/api/hotspot${date ? '?date=' + date : ''}`,
   news: '/api/news',
   dailyNews: '/api/news/daily',
   sealRate: (dir) => `/api/seal-rate/${dir}`,
@@ -124,6 +123,8 @@ function bindEvents() {
   document.getElementById('clearResultBtn').addEventListener('click', clearResult);
   document.getElementById('exportBtn').addEventListener('click', exportCSV);
   document.getElementById('exportEbkBtn').addEventListener('click', exportEBK);
+  const ztEbkBtn = document.getElementById('ztExportEbk');
+  if (ztEbkBtn) ztEbkBtn.addEventListener('click', exportZtEbk);
   document.getElementById('reportBtn').addEventListener('click', generateReport);
   document.getElementById('selftestBtn').addEventListener('click', runSelftest);
   document.getElementById('patternSelectAll').addEventListener('click', () => setAllPatterns(true));
@@ -1768,7 +1769,7 @@ function closeSelftest() {
 }
 
 // ===================== 顶层功能切换 & 市场事件 =====================
-const EVENT_TITLES = { zt: '涨停板', ladder: '连板天梯', lhb: '龙虎榜', hotspot: '题材热点', news: '每日新闻', market: '市场分析', ranking: '涨跌榜' };
+const EVENT_TITLES = { zt: '涨停板', ladder: '连板天梯', lhb: '龙虎榜', news: '每日新闻', market: '市场分析', ranking: '涨跌榜' };
 const SUB_TABS = {
   zt: [
     { key: 'board', zh: '封板涨停' },
@@ -1855,13 +1856,16 @@ async function loadEvent(tab) {
     loadRanking();
     return;
   }
+  // 涨停板导出按钮只在「涨停板 → 封板涨停」显示
+  const ztBtn = document.getElementById('ztExportEbk');
+  if (ztBtn) ztBtn.classList.add('hidden');
   renderSubTabs(tab);
   const date = document.getElementById('eventDate').value || '';
   document.getElementById('eventStats').textContent = '加载中…';
   document.getElementById('eventContent').innerHTML = '';
   const sub = state.eventSub;
-  // 缓存机制：涨停/连板/题材热点 按「tab+子页+日期」缓存，再次选择相同日期直接读缓存（避免重复请求）
-  const cacheable = ['zt', 'ladder', 'hotspot'].includes(tab);
+  // 缓存机制：涨停/连板 按「tab+子页+日期」缓存，再次选择相同日期直接读缓存（避免重复请求）
+  const cacheable = ['zt', 'ladder'].includes(tab);
   const cacheKey = `${tab}:${sub}:${date || 'today'}`;
   if (cacheable && state.eventCache && state.eventCache[cacheKey]) {
     renderEventData(tab, sub, state.eventCache[cacheKey]);
@@ -1900,8 +1904,6 @@ async function loadEvent(tab) {
       data = (sub === 'institution' || sub === 'hotmoney')
         ? await (await fetchTimeout(API.dragonTigerBoard(sub, date))).json()
         : await (await fetchTimeout(API.dragonTiger(date))).json();
-    } else if (tab === 'hotspot') {
-      data = await (await fetchTimeout(API.hotspot(date))).json();
     } else if (tab === 'news') {
       data = await (await fetchTimeout(API.dailyNews)).json();
     } else if (tab === 'market') {
@@ -2041,8 +2043,6 @@ function renderEventData(tab, sub, data) {
     if (sub === 'institution') renderInstitutionBoard(data);
     else if (sub === 'hotmoney') renderHotMoneyBoard(data);
     else renderDragonTiger(data);
-  } else if (tab === 'hotspot') {
-    renderHotspot(data);
   } else if (tab === 'news') {
     renderDailyNews(data);
   } else if (tab === 'market') {
@@ -2056,6 +2056,14 @@ let btSortKey = null, btSortDesc = true;
 function renderBoard(d) {
   document.getElementById('eventStats').innerHTML =
     `<b>${d.date}</b> · 共 <b>${d.count}</b> 只（点击列头排序，除代码/名称/原因外均可）`;
+  // 供「导出 EBK」使用：当天涨停股全量（排序只影响展示，导出用原始列表）
+  state.ztStocks = d.stocks || [];
+  state.ztDate = d.date || '';
+  const btn = document.getElementById('ztExportEbk');
+  if (btn) {
+    btn.classList.toggle('hidden', !state.ztStocks.length);
+    btn.textContent = `📦 导出 EBK（${state.ztStocks.length}）`;
+  }
   renderBoardTable('zt', d);
 }
 
@@ -2229,6 +2237,21 @@ function renderActionAnalysis(d) {
     ? `<div class="table-scroll"><table class="event-table"><thead><tr>${owHead}</tr></thead><tbody>${downRows}</tbody></table></div>`
     : '<div style="color:var(--text-faint);padding:8px 0">无</div>';
 
+  // 题材热点（原「题材热点」页已并入此处，数据来自同一份涨停池 + 涨停原因）
+  const themeHtml = (d.themes || []).map((t) => {
+    const chips = t.stocks.map((s) => `
+      <span class="hot-stock" data-code="${s.code}" title="${s.first_time}封板">
+        ${s.name}<em>${s.boards >= 2 ? s.boards + '板' : ''}</em>
+      </span>`).join('');
+    return `<div class="theme-group">
+      <div class="theme-head">
+        <span class="theme-name">${t.name}</span>
+        <span class="theme-count">${t.count} 只</span>
+      </div>
+      <div class="theme-stocks">${chips}</div>
+    </div>`;
+  }).join('');
+
   document.getElementById('eventContent').innerHTML = `
     <div class="action-wrap">
       <div class="action-cards">${cardHtml}</div>
@@ -2241,6 +2264,10 @@ function renderActionAnalysis(d) {
         <div class="action-ladders">${ladder || '<span style="color:var(--text-faint)">无连板</span>'}</div>
       </div>
       <div class="action-section">
+        <div class="action-sec-title">题材热点（${(d.themes || []).length} 个题材，按涨停家数排序）</div>
+        <div class="action-themes">${themeHtml || '<span style="color:var(--text-faint)">无题材聚合</span>'}</div>
+      </div>
+      <div class="action-section">
         <div class="action-sec-title">一字涨停（${(ow.up || []).length} 只）</div>
         ${upTable}
       </div>
@@ -2250,9 +2277,11 @@ function renderActionAnalysis(d) {
       </div>
     </div>`;
 
-  document.querySelectorAll('#eventContent tr[data-code]').forEach((tr) => {
-    tr.addEventListener('click', () => openKline(tr.dataset.code, 'daily'));
-  });
+  // 可点击元素：一字板表格行 + 题材热点里的个股标签（原「题材热点」页并入后遗漏了 span）
+  document.querySelectorAll('#eventContent tr[data-code], #eventContent .hot-stock[data-code]')
+    .forEach((el) => {
+      el.addEventListener('click', () => openKline(el.dataset.code, 'daily'));
+    });
 }
 
 function renderLadder(d) {
@@ -2684,31 +2713,7 @@ function closeSeat() {
   document.getElementById('seatModal').classList.add('hidden');
 }
 
-// ===================== 题材热点 & 热点新闻 =====================
-function renderHotspot(d) {
-  document.getElementById('eventStats').innerHTML =
-    `<b>${d.date}</b> · ${d.total} 只涨停 · 提取 <b>${d.themes.length}</b> 个题材`;
-  const html = (d.themes || []).map((t, i) => {
-    const chips = t.stocks.map((s) => `
-      <span class="hot-stock" data-code="${s.code}" title="${s.first_time}封板">
-        ${s.name}<em>${s.boards >= 2 ? s.boards + '板' : ''}</em>
-      </span>`).join('');
-    return `<div class="theme-group">
-      <div class="theme-head">
-        <span class="theme-rank">${i + 1}</span>
-        <span class="theme-name">${t.name}</span>
-        <span class="theme-count">${t.count} 只</span>
-      </div>
-      <div class="theme-stocks">${chips}</div>
-    </div>`;
-  }).join('');
-  document.getElementById('eventContent').innerHTML =
-    html || '<div style="padding:40px;color:var(--text-faint);text-align:center">当日无数据</div>';
-  document.querySelectorAll('#eventContent .hot-stock[data-code]').forEach((el) => {
-    el.addEventListener('click', () => openKline(el.dataset.code, 'daily'));
-  });
-}
-
+// ===================== 热点新闻 =====================
 function renderDailyNews(d, keepKw) {
   const kw = (keepKw || '').trim();
   document.getElementById('eventStats').innerHTML =
@@ -3946,6 +3951,25 @@ async function exportCSV() {
   }
 }
 
+// 通用：把后端返回的文件响应触发下载（文件名优先取 Content-Disposition 的 UTF-8 形式）
+async function downloadResponse(r, fallbackName) {
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const disp = r.headers.get('Content-Disposition') || '';
+  let fname = fallbackName;
+  const m1 = disp.match(/filename\*=UTF-8''([^;]+)/i);
+  if (m1) { fname = decodeURIComponent(m1[1]); }
+  else {
+    const m2 = disp.match(/filename="?([^";]+)/i);
+    if (m2) fname = m2[1];
+  }
+  a.href = url;
+  a.download = fname;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 // 导出 EBK（通达信自选股板块，去重保序）
 async function exportEBK() {
   if (!state.results.length) return;
@@ -3956,24 +3980,33 @@ async function exportEBK() {
       body: JSON.stringify({ results: state.results }),
     });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || '导出失败'); return; }
-    const blob = await r.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const disp = r.headers.get('Content-Disposition') || '';
-    let fname = 'scan_results.EBK';
-    const m1 = disp.match(/filename\*=UTF-8''([^;]+)/i);
-    if (m1) { fname = decodeURIComponent(m1[1]); }
-    else {
-      const m2 = disp.match(/filename="?([^";]+)/i);
-      if (m2) fname = m2[1];
-    }
-    a.href = url;
-    a.download = fname;
-    a.click();
-    URL.revokeObjectURL(url);
+    await downloadResponse(r, 'scan_results.EBK');
   } catch (e) {
     console.error(e);
     alert('导出 EBK 失败');
+  }
+}
+
+// 导出当日涨停板全部股票为 EBK（涨停板页专用按钮）
+async function exportZtEbk() {
+  const list = state.ztStocks || [];
+  if (!list.length) { alert('当前没有涨停股可导出'); return; }
+  const btn = document.getElementById('ztExportEbk');
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 导出中…'; }
+  try {
+    const r = await fetch(API.exportEbk, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ results: list }),
+    });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || '导出失败'); return; }
+    await downloadResponse(r, 'zt_board.EBK');
+  } catch (e) {
+    console.error(e);
+    alert('导出 EBK 失败');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old || '📦 导出 EBK'; }
   }
 }
 
