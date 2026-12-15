@@ -348,12 +348,91 @@ def get_limit_picture(date_dashed: str = None) -> dict:
     }
 
 
+# 本地日线推导的涨跌停结果缓存：{(方向, 日期) -> (时间戳, dict)}
+# 全市场扫描一次约 2~3 秒（tail=6 只解析末尾几根），按日缓存 60 秒：
+# 足够吸收切 Tab / 刷新，又不至于把盘中新增的跌停冻太久。
+_LOCAL_LIMIT_TTL = 60.0
+_local_limit_cache: dict = {}
+
+
+def scan_local_limits(direction: str = "down", date_dashed: str = None) -> dict:
+    """用本地日线推导指定交易日的涨/跌停股，并附带真实连板数。
+
+    背景：东财跌停池（dpt=wz.dtzt）当前返回 `rc:206 / data:null`，
+    接口已不再对外供数，异动解析里的「跌停家数」因此恒为 0。
+    项目本来就有本地日线（已同步到当日），用它推导更可靠，也不受接口变动影响。
+
+    与东财池的差异：
+    - 连板数由本地日线「连续涨/跌停」回溯得出，口径与 `limit_analysis` 一致
+      （即连续 N 天涨跌停 = N 板），比东财 lbc 更直观；
+    - 无「首次封板时间」，因此无法判定一字板，只返回成分股与家数。
+
+    返回：{date, direction, count, stocks[{code,name,close,change_pct,boards,market_zh}]}
+    当日本地日线未更新（如盘前）时返回 count=0 且 `stale=True`，调用方自行降级。
+    """
+    date_dashed = date_dashed or latest_trade_date()
+    ck = (direction, date_dashed)
+    ent = _local_limit_cache.get(ck)
+    if ent and time.time() - ent[0] < _LOCAL_LIMIT_TTL:
+        return ent[1]
+
+    universe = load_universe()
+    codes = universe.codes
+    names = dict(universe._names)
+    if not names:
+        names = _universe_names(codes)
+
+    is_limit = la.is_limit_up if direction == "up" else la.is_limit_down
+    boards_fn = la.limit_up_boards if direction == "up" else la.limit_down_boards
+
+    stocks = []
+    for code in codes:
+        # 只要末尾若干根：判定当日涨跌停 + 回溯连板（最长 6 板足够覆盖情绪指标）
+        bars = _cache.get(code, "daily", ttl=None, tail=8)
+        if not bars or len(bars) < 2:
+            continue
+        idx = len(bars) - 1
+        if bars[idx].dt != date_dashed:
+            continue                      # 该股当日无 K 线（停牌/本地未更新）
+        name = names.get(code, "") or code
+        last, prev = bars[idx], bars[idx - 1]
+        if prev.close <= 0 or not is_limit(last, prev.close, code, name):
+            continue
+        # 连板数：用整段 bar 回溯（tail 已含足够历史）
+        boards = boards_fn(bars, code, name) or 1
+        stocks.append({
+            "code": code, "name": name,
+            "close": round(last.close, 2),
+            "change_pct": round((last.close - prev.close) / prev.close * 100, 2),
+            "boards": boards,
+            "market_zh": _market_zh(code),
+        })
+
+    stocks.sort(key=lambda s: (s["change_pct"] if direction == "down"
+                               else -s["change_pct"]))
+    result = {
+        "date": date_dashed,
+        "direction": direction,
+        "count": len(stocks),
+        "stocks": stocks,
+        # 家数为 0 且本地确实没跑到当日 K 线时，标记数据过期（盘前/未同步）
+        "stale": not stocks,
+    }
+    if len(_local_limit_cache) > 200:
+        _local_limit_cache.clear()
+    _local_limit_cache[ck] = (time.time(), result)
+    return result
+
+
 def get_action_analysis(date_dashed: str = None) -> dict:
     """异动解析：情绪指标 + 一字板 + 连板梯队断层（形似韭研公社「异动解析」）。
 
-    情绪指标 = 涨停/跌停家数、连板最高高度、封板率/破板率；
-    晋级率 = 今日 N 连板数 ÷ 昨日 (N-1) 连板数（跨日对比昨日涨停池）；
-    一字板 = 集合竞价即封板（fbt=09:25:00）且全天无炸板（zbc=0）。
+    情绪指标 = 涨停/跌停家数、连板最高高度、炸板回封；
+    晋级率 = 今日 N 连板数 ÷ 昨日 (N-1) 连板数；
+    一字板 = 集合竞价即封板（fbt=09:25:00）且全天无炸板（zbc=0）；
+    连板家数 = 2 板及以上家数；跌停连板 = 跌停中 2 连跌及以上家数。
+
+    跌停数据不再取东财跌停池（该接口已返回空），改由本地日线推导。
     """
     from collections import Counter, defaultdict
 
@@ -361,14 +440,19 @@ def get_action_analysis(date_dashed: str = None) -> dict:
     ymd = _to_yyyymmdd(today)
 
     up_pool, up_qdate = _pool_cached("wz.ztzt", ymd)
-    down_pool, _ = _pool_cached("wz.dtzt", ymd)
     actual = _yyyymmdd_to_dashed(up_qdate) if up_qdate else today
     reason_map = _reason_cached(actual)
     up_stocks = _pool_to_stocks(up_pool, reason_map)
-    down_stocks = _pool_to_stocks(down_pool, {})
+
+    # 跌停：东财池已失效，改用本地日线推导（含真实连跌数）
+    dt_local = scan_local_limits("down", actual)
+    down_stocks = dt_local["stocks"]
+    limit_down_boards = sum(1 for s in down_stocks if (s.get("boards") or 0) >= 2)
 
     limit_up = len(up_stocks)
     limit_down = len(down_stocks)
+    # 连板家数：2 板及以上（不含首板）
+    limit_up_boards = sum(1 for s in up_stocks if (s.get("boards") or 0) >= 2)
     max_boards = max((s["boards"] for s in up_stocks), default=0)
     # 炸板回封：涨停池内炸板次数 > 0 的股票（曾开板又封回）。
     # 注：东财炸板池 wz.zbzt 近期返回空，故「炸板未封」无法可靠统计，这里以「炸板回封」近似炸板活跃度。
@@ -391,9 +475,10 @@ def get_action_analysis(date_dashed: str = None) -> dict:
             "rate": round(today_cnt / base * 100, 1) if base else None,
         })
 
-    # 一字板：集合竞价即封板且全天无炸板
+    # 一字板：集合竞价即封板且全天无炸板。
+    # 跌停改用本地日线推导，没有首封时间/炸板次数，无法判定一字板 → 跌停一字板置空。
     one_word_up = [s for s in up_stocks if s["first_time"] == "09:25:00" and (s["break_count"] or 0) == 0]
-    one_word_down = [s for s in down_stocks if s["first_time"] == "09:25:00" and (s["break_count"] or 0) == 0]
+    one_word_down: List[dict] = []
 
     # 题材热点：复用同一份涨停池 + 涨停原因，按题材聚合（原「题材热点」页已并入这里）
     tag_count = Counter()
@@ -417,18 +502,46 @@ def get_action_analysis(date_dashed: str = None) -> dict:
     for b in sorted({s["boards"] for s in up_stocks if (s["boards"] or 0) >= 1}, reverse=True):
         ladder_gap.append({"boards": b, "count": cnt(up_stocks, b)})
 
+    # 分板数分组：首板 / 2板 / 3板 / … N板（每组的完整股票清单，供前端「点个股看该板全部 K 线」）
+    group_map: dict = {}
+    for s in up_stocks:
+        b = s["boards"] if (s["boards"] or 0) >= 1 else 1
+        group_map.setdefault(b, []).append({
+            "code": s["code"], "name": s["name"],
+            "boards": s["boards"], "change_pct": s["change_pct"],
+            "first_time": s["first_time"], "reason": s.get("reason", ""),
+            "market_zh": s["market_zh"],
+        })
+    board_groups = []
+    for b in sorted(group_map.keys(), reverse=True):
+        items = group_map[b]
+        # 组内按首次封板时间升序（早封板在前）
+        items.sort(key=lambda x: x.get("first_time") or "99:99:99")
+        board_groups.append({
+            "boards": b,
+            "label": f"{b}板" if b >= 2 else "首板",
+            "count": len(items),
+            "stocks": items,
+        })
+
     return {
         "date": actual,
         "yesterday": yesterday,
         "sentiment": {
             "limit_up": limit_up,
             "limit_down": limit_down,
+            "limit_up_boards": limit_up_boards,       # 连板家数（2 板及以上）
+            "limit_down_boards": limit_down_boards,   # 跌停连板家数（2 连跌及以上）
             "max_boards": max_boards,
             "broken": broken,
+            # 跌停家数来源标记：local=本地日线推导；none=当日无本地数据（盘前/未同步）
+            "limit_down_source": "none" if dt_local.get("stale") else "local",
         },
+        "down_stocks": down_stocks[:60],             # 跌停明细（连跌数降序，供前端展开）
         "promotion": promotion,
         "one_word": {"up": one_word_up, "down": one_word_down},
         "ladder_gap": ladder_gap,
+        "board_groups": board_groups,                # 分板数分组（首板/2板/…/N板，含个股清单）
         "themes": themes,
     }
 
