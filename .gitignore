@@ -32,3 +32,6 @@ env/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---- 启动器临时文件 ----
+停止结果.tmp

@@ -177,6 +177,34 @@ body {
   border-radius: 6px; padding: 4px 10px;
 }
 
+/* 异动解析 · 分板数分组（首板 / 2板 / … N板） */
+.board-groups { display: flex; flex-direction: column; gap: 10px; }
+.board-group {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px;
+}
+.board-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.board-badge {
+  padding: 2px 10px; border-radius: 6px; font-weight: 700; font-size: 13px;
+  background: var(--up-bg); color: var(--up); border: 1px solid var(--up);
+}
+.board-count { font-size: 12px; color: var(--text-dim); background: var(--bg-hover); padding: 2px 10px; border-radius: 10px; }
+.board-stocks { display: flex; flex-wrap: wrap; gap: 6px; }
+.board-stock {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 9px; border-radius: 6px; font-size: 12px; cursor: pointer;
+  background: var(--bg-hover); border: 1px solid transparent;
+  transition: all .12s;
+}
+.board-stock:hover { border-color: var(--accent); color: var(--accent); }
+.board-stock em { font-style: normal; font-size: 10px; color: var(--up); }
+
+/* 异动解析 · 可折叠区块（跌停股默认折叠） */
+.action-sec-title.action-toggle { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 6px; }
+.action-sec-title.action-toggle:hover { color: var(--accent); }
+.action-toggle .toggle-arrow { font-size: 11px; color: var(--text-dim); width: 12px; display: inline-block; }
+.action-dt-body.hidden { display: none; }
+
 /* 连板天梯 */
 .ladder-group { margin: 12px 20px; }
 .ladder-head {

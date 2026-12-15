@@ -91,6 +91,9 @@ const state = {
   klineTf: 'daily',      // 当前 K 线弹窗级别（minute/daily/weekly/monthly）
   klineDate: null,       // 分时级别下查看的历史日期（null=当日）
   klineList: [],         // K 线弹窗侧栏：当前筛选结果去重后的股票列表（上一只/下一只用）
+  klineListOverride: null,  // 临时覆盖侧栏列表（如「异动解析」点某个板数的个股 → 只列出该板全部股票）
+  klineListLabel: null,     // 覆盖态下侧栏标题（如「首板」「3板」）
+  actionDtOpen: false,      // 异动解析「跌停股」是否展开（默认折叠）
   eventTab: null,        // 当前市场事件模块
   eventData: null,       // 当前模块数据
 };
@@ -1911,6 +1914,8 @@ async function loadEvent(tab) {
     } else {
       return;
     }
+    // 每次加载新数据（切页/切日期/刷新）都把「跌停股」折叠回默认状态
+    state.actionDtOpen = false;
     renderEventData(tab, sub, data);
     if (cacheable) {
       if (!state.eventCache) state.eventCache = {};
@@ -2054,8 +2059,12 @@ function renderEventData(tab, sub, data) {
 let btSortKey = null, btSortDesc = true;
 
 function renderBoard(d) {
+  const stocks = d.stocks || [];
+  // 连板家数（2 板及以上）：与「异动解析」的情绪指标同口径，避免两处数字对不上
+  const boards2 = stocks.filter((s) => (s.boards || 0) >= 2).length;
   document.getElementById('eventStats').innerHTML =
-    `<b>${d.date}</b> · 共 <b>${d.count}</b> 只（点击列头排序，除代码/名称/原因外均可）`;
+    `<b>${d.date}</b> · 共 <b>${d.count}</b> 只 · 连板 <b>${boards2}</b> 只`
+    + `（点击列头排序，除代码/名称/原因外均可）`;
   // 供「导出 EBK」使用：当天涨停股全量（排序只影响展示，导出用原始列表）
   state.ztStocks = d.stocks || [];
   state.ztDate = d.date || '';
@@ -2194,12 +2203,17 @@ function renderActionAnalysis(d) {
 
   const cards = [
     { label: '涨停', value: s.limit_up ?? '—', color: C_UP },
-    { label: '跌停', value: s.limit_down ?? '—', color: C_DOWN },
+    { label: '连板家数', value: s.limit_up_boards ?? '—', color: C_RESONANCE,
+      tip: '2 板及以上（不含首板）' },
+    { label: '跌停', value: s.limit_down ?? '—', color: C_DOWN,
+      tip: s.limit_down_source === 'none' ? '本地日线无当日数据（盘前/未同步）' : '本地日线推导' },
+    { label: '跌停连板', value: s.limit_down_boards ?? '—', color: C_DOWN,
+      tip: '2 连跌及以上' },
     { label: '最高连板', value: (s.max_boards ? s.max_boards + '板' : '—'), color: C_UP },
     { label: '炸板回封', value: (s.broken ?? '—'), color: C_RESONANCE },
   ];
   const cardHtml = cards.map((c) => `
-    <div class="action-card">
+    <div class="action-card"${c.tip ? ` title="${c.tip}"` : ''}>
       <div class="action-num" style="color:${c.color || 'var(--text)'}">${c.value}</div>
       <div class="action-lbl">${c.label}</div>
     </div>`).join('');
@@ -2221,21 +2235,46 @@ function renderActionAnalysis(d) {
       <td>${s.float_mcap != null ? Number(s.float_mcap).toFixed(1) : '—'}</td>
       <td class="reason-cell">${s.reason || s.industry || '—'}</td></tr>`;
   }).join('');
-  const downRows = (ow.down || []).map((s) => {
-    const tag = s.boards >= 2 ? `<span class="tag tag-down">${s.boards}连跌</span>` : '<span style="color:var(--text-faint)">首日</span>';
+  // 跌停明细：改用后端本地日线推导结果（含真实连跌数），替代原「跌停一字板」
+  const ds = d.down_stocks || [];
+  const downRows = ds.map((s) => {
+    const tag = s.boards >= 2
+      ? `<span class="tag tag-down">${s.boards}连跌</span>`
+      : '<span style="color:var(--text-faint)">首日</span>';
     return `<tr class="clickable" data-code="${s.code}">
       <td class="cell-code">${s.code}</td><td>${s.name}</td><td>${tag}</td>
-      <td>${s.float_mcap != null ? Number(s.float_mcap).toFixed(1) : '—'}</td>
-      <td class="reason-cell">${s.reason || s.industry || '—'}</td></tr>`;
+      <td style="color:${C_DOWN}">${s.change_pct != null ? s.change_pct.toFixed(2) + '%' : '—'}</td>
+      <td>${s.close != null ? s.close.toFixed(2) : '—'}</td></tr>`;
   }).join('');
 
   const owHead = `<th>代码</th><th>名称</th><th>板数</th><th>流通市值(亿)</th><th>关键词</th>`;
+  const dtHead = `<th>代码</th><th>名称</th><th>连跌</th><th>涨跌幅</th><th>收盘</th>`;
   const upTable = upRows
     ? `<div class="table-scroll"><table class="event-table"><thead><tr>${owHead}</tr></thead><tbody>${upRows}</tbody></table></div>`
     : '<div style="color:var(--text-faint);padding:8px 0">无</div>';
   const downTable = downRows
-    ? `<div class="table-scroll"><table class="event-table"><thead><tr>${owHead}</tr></thead><tbody>${downRows}</tbody></table></div>`
-    : '<div style="color:var(--text-faint);padding:8px 0">无</div>';
+    ? `<div class="table-scroll"><table class="event-table"><thead><tr>${dtHead}</tr></thead><tbody>${downRows}</tbody></table></div>`
+    : `<div style="color:var(--text-faint);padding:8px 0">${
+        s.limit_down_source === 'none' ? '本地日线无当日数据（盘前或未同步）' : '当日无跌停'}</div>`;
+
+  // 分板数分组：首板 / 2板 / 3板 / … N板（点击个股 → 侧栏只列该板全部股票）
+  const boardGroups = (d.board_groups || []).map((g) => {
+    const chips = (g.stocks || []).map((st) => `
+      <span class="board-stock" data-code="${st.code}" data-boards="${g.boards}"
+            title="${st.code} ${st.first_time}封板${st.reason ? ' · ' + st.reason : ''}">
+        ${st.name}<em>${st.boards >= 2 ? st.boards + '板' : ''}</em>
+      </span>`).join('');
+    return `<div class="board-group">
+      <div class="board-head">
+        <span class="board-badge">${g.label}</span>
+        <span class="board-count">${g.count} 只</span>
+      </div>
+      <div class="board-stocks">${chips}</div>
+    </div>`;
+  }).join('');
+
+  // 跌停股折叠状态：默认折叠（记住本次会话里用户展开过的状态，刷新前有效）
+  const dtOpen = !!(state.actionDtOpen);
 
   // 题材热点（原「题材热点」页已并入此处，数据来自同一份涨停池 + 涨停原因）
   const themeHtml = (d.themes || []).map((t) => {
@@ -2272,16 +2311,57 @@ function renderActionAnalysis(d) {
         ${upTable}
       </div>
       <div class="action-section">
-        <div class="action-sec-title">一字跌停（${(ow.down || []).length} 只）</div>
-        ${downTable}
+        <div class="action-sec-title">分板数（${(d.board_groups || []).length} 组，点击个股可看该板全部 K 线）</div>
+        <div class="board-groups">${boardGroups || '<span style="color:var(--text-faint)">无涨停</span>'}</div>
+      </div>
+      <div class="action-section">
+        <div class="action-sec-title action-toggle" id="actionDtToggle">
+          <span class="toggle-arrow">${dtOpen ? '▾' : '▸'}</span>
+          跌停股（${(d.down_stocks || []).length} 只，本地日线推导）
+        </div>
+        <div class="action-dt-body${dtOpen ? '' : ' hidden'}">${downTable}</div>
       </div>
     </div>`;
 
-  // 可点击元素：一字板表格行 + 题材热点里的个股标签（原「题材热点」页并入后遗漏了 span）
+  // 跌停股折叠/展开（默认折叠）：只切当前 DOM 的显示，不重绘整块（避免丢滚动位置/其它状态）
+  const dtToggle = document.getElementById('actionDtToggle');
+  if (dtToggle) {
+    dtToggle.addEventListener('click', () => {
+      const body = dtToggle.parentElement.querySelector('.action-dt-body');
+      const arrow = dtToggle.querySelector('.toggle-arrow');
+      if (!body) return;
+      const willOpen = body.classList.contains('hidden');
+      body.classList.toggle('hidden', !willOpen);
+      if (arrow) arrow.textContent = willOpen ? '▾' : '▸';
+      state.actionDtOpen = willOpen;   // 记住本会话展开状态（切走再回来时沿用）
+    });
+  }
+
+  // 可点击元素：一字板表格行 + 题材热点里的个股标签 + 分板数卡片里的个股
+  // 分板数卡片点击时要带「该板全部股票」，让 K 线侧栏列出这一组的股票
   document.querySelectorAll('#eventContent tr[data-code], #eventContent .hot-stock[data-code]')
     .forEach((el) => {
       el.addEventListener('click', () => openKline(el.dataset.code, 'daily'));
     });
+  const groupMap = {};
+  (d.board_groups || []).forEach((g) => {
+    groupMap[g.boards] = g;
+  });
+  document.querySelectorAll('#eventContent .board-stock[data-code]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const g = groupMap[Number(el.dataset.boards)] || groupMap[el.dataset.boards];
+      if (g) {
+        openKline(el.dataset.code, 'daily', null, {
+          list: g.stocks.map((s) => ({
+            code: s.code, name: s.name, change_pct: s.change_pct,
+          })),
+          label: g.label,
+        });
+      } else {
+        openKline(el.dataset.code, 'daily');
+      }
+    });
+  });
 }
 
 function renderLadder(d) {
@@ -3553,10 +3633,13 @@ function klineStockList() {
 }
 
 // 右侧栏：筛选结果股票列表，点击切换 K 线
+// 注：外部（如异动解析的分板数卡片）可临时注入一组股票列表，打开 K 线时侧栏就显示那组
 function renderKlineSidebar() {
   const box = document.getElementById('klineSidebar');
   if (!box) return;
-  const list = klineStockList();
+  const list = (state.klineListOverride && state.klineListOverride.length)
+    ? state.klineListOverride
+    : klineStockList();
   state.klineList = list;
   if (!list.length) {
     box.classList.add('hidden-side');
@@ -3575,7 +3658,8 @@ function renderKlineSidebar() {
       <span class="ks-chg" style="color:${color}">${chg}</span>
     </div>`;
   }).join('');
-  box.innerHTML = `<div class="ks-head">筛选结果 <b>${list.length}</b> 只</div><div class="ks-list">${items}</div>`;
+  const headLabel = state.klineListLabel || '筛选结果';
+  box.innerHTML = `<div class="ks-head">${headLabel} <b>${list.length}</b> 只</div><div class="ks-list">${items}</div>`;
   box.querySelectorAll('.ks-item[data-code]').forEach((el) => {
     el.addEventListener('click', () => openKline(el.dataset.code, state.klineTf));
   });
@@ -3608,7 +3692,11 @@ function klineStep(delta) {
   let idx = list.findIndex((s) => s.code === state.klineCode);
   if (idx < 0) idx = 0;
   const next = (idx + delta + list.length) % list.length;
-  openKline(list[next].code, state.klineTf, state.klineDate);
+  // 若当前侧栏是「分板数」分组（override 态），切换时保留该分组，否则回落到筛选结果
+  const group = (state.klineListOverride && state.klineListOverride.length)
+    ? { list: state.klineListOverride, label: state.klineListLabel }
+    : null;
+  openKline(list[next].code, state.klineTf, state.klineDate, group);
 }
 
 // 全屏切换（占满视口，Esc 退出）
@@ -3628,13 +3716,17 @@ function toggleKlineFullscreen() {
 // 请求序号：快速切换股票时，丢弃过期响应，避免旧图覆盖新图
 let _klineSeq = 0;
 
-async function openKline(code, tf, date) {
+// group: 可选 {list: [{code,name,change_pct}], label: '首板'} —— 打开后侧栏只显示这组股票
+//        （异动解析的「分板数」卡片用），不传时用默认的筛选结果列表。
+async function openKline(code, tf, date, group) {
   const seq = ++_klineSeq;
   const modal = document.getElementById('klineModal');
   modal.classList.remove('hidden');
   state.klineCode = code;
   state.klineTf = tf || 'daily';
   state.klineDate = date || null;
+  state.klineListOverride = (group && group.list && group.list.length) ? group.list : null;
+  state.klineListLabel = (group && group.label) || null;
   document.querySelectorAll('#klineTfSwitch .tf-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.tf === state.klineTf);
   });
@@ -3682,6 +3774,8 @@ function closeModal() {
   if (state.klineChart) { state.klineChart.dispose(); state.klineChart = null; }
   state.klineCode = null;
   state.klineDate = null;
+  state.klineListOverride = null;   // 退出后恢复默认的「筛选结果」侧栏
+  state.klineListLabel = null;
 }
 
 function renderKline(data) {
