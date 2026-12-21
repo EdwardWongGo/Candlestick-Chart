@@ -47,6 +47,11 @@ from .market_events import (
     get_seal_rate, get_opened,
 )
 from .market_overview import get_market_overview, get_index_kline
+from .etf_industry import (
+    EtfIndustryError,
+    get_overview as get_etf_industry_overview,
+    get_category_chart as get_etf_industry_chart,
+)
 
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -284,6 +289,27 @@ def market_kline():
         return jsonify(get_index_kline(symbol, tf, count))
     except Exception as e:
         return jsonify({"error": str(e), "symbol": symbol, "tf": tf, "kline": [], "volume": []}), 500
+
+
+@app.route("/api/etf-industry/overview")
+def etf_industry_overview():
+    """细分行业 ETF 动向：大类汇总、近一周 TOP5、冷热度与成分 ETF。"""
+    force = request.args.get("refresh", "").lower() in ("1", "true", "yes")
+    try:
+        return jsonify(get_etf_industry_overview(force=force))
+    except EtfIndustryError as e:
+        return jsonify({"ok": False, "error": str(e)}), 502
+
+
+@app.route("/api/etf-industry/category/<path:cid>")
+def etf_industry_category(cid):
+    """单个 ETF 行业大类的份额序列与近一周归一化序列。"""
+    try:
+        return jsonify(get_etf_industry_chart(cid))
+    except KeyError:
+        return jsonify({"ok": False, "error": "未知的 ETF 行业大类"}), 404
+    except EtfIndustryError as e:
+        return jsonify({"ok": False, "error": str(e)}), 502
 
 
 @app.route("/api/dragon-tiger/history/<code>")

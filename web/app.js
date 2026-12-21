@@ -35,6 +35,8 @@ const API = {
   opened: (dir) => `/api/opened/${dir}`,
   marketOverview: '/api/market/overview',
   marketKline: (symbol, tf) => `/api/market/kline?symbol=${symbol}&tf=${tf}&count=160`,
+  etfIndustryOverview: (refresh = false) => `/api/etf-industry/overview${refresh ? '?refresh=1' : ''}`,
+  etfIndustryCategory: (cid) => `/api/etf-industry/category/${encodeURIComponent(cid)}`,
 };
 
 // A股配色：涨=红，跌=绿
@@ -1794,14 +1796,18 @@ function switchTab(tab) {
   document.querySelectorAll('#mainTabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
   const isScreener = tab === 'screener';
   const isReport = tab === 'report';
+  const isEtfIndustry = tab === 'etf';
   document.getElementById('panel-screener').classList.toggle('active', isScreener);
   document.getElementById('panel-report').classList.toggle('active', isReport);
-  document.getElementById('eventPanel').classList.toggle('hidden', isScreener || isReport);
+  document.getElementById('panel-etf').classList.toggle('active', isEtfIndustry);
+  document.getElementById('eventPanel').classList.toggle('hidden', isScreener || isReport || isEtfIndustry);
   if (isReport) {
     // 已有代码自动查询，否则聚焦输入框
     const inp = document.getElementById('reportCode');
     if (inp.value.trim()) queryReport();
     else inp.focus();
+  } else if (isEtfIndustry) {
+    etfIndustryEnter();
   } else if (!isScreener) {
     loadEvent(tab);
   }
@@ -4319,3 +4325,824 @@ function bindSelfUseUI() {
     bindSelfUseUI(); SelfUse.init();
   }
 })();
+
+// ===========================================================================
+// 细分行业 ETF 动向（数据由公开看板 BRFG/etf-tracker 行业站整理）
+// ===========================================================================
+state.etfIndustry = state.etfIndustry || {
+  overview: null,
+  charts: {},           // cid -> {dates, series, week_dates, week_series}
+  instances: {},        // raw / norm / week -> ECharts 实例
+  category: null,
+  range: 0,             // 0=全部，1/3/5=年
+  focusSub: null,
+  loading: false,
+  restored: false,
+  chartLoading: null,
+  chartError: null,
+  loadSeq: 0,
+  chartSeq: 0,
+};
+
+function etfIsNum(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function etfColor(color, fallback = '#4c8dff') {
+  return (typeof color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(color)) ? color : fallback;
+}
+
+function etfSigned(v, digits = 2, suffix = '') {
+  if (!etfIsNum(v)) return '—';
+  return (v > 0 ? '+' : '') + v.toFixed(digits) + suffix;
+}
+
+function etfRateClass(v) {
+  if (!etfIsNum(v) || v === 0) return 'etf-muted';
+  return v > 0 ? 'num-up' : 'num-down';
+}
+
+function etfHeatColor(pct) {
+  if (pct >= 80) return '#f23645';
+  if (pct >= 60) return '#f5a623';
+  if (pct >= 40) return '#4c8dff';
+  if (pct >= 20) return '#4bb8c8';
+  return '#26a69a';
+}
+
+function etfFmtNum(v, percent) {
+  if (!etfIsNum(v)) return '—';
+  if (v === 0) return '0' + (percent ? '%' : '');
+  const a = Math.abs(v);
+  let text;
+  if (a >= 10000) text = (v / 10000).toFixed(1) + '万';
+  else if (a >= 100) text = v.toFixed(0);
+  else text = v.toFixed(1);
+  return text + (percent ? '%' : '');
+}
+
+function etfNiceRange(lo, hi) {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: null, max: null };
+  let span = hi - lo;
+  if (span <= 0) span = Math.abs(hi) || 1;
+  const raw = span / 4;
+  let step = Math.pow(10, Math.floor(Math.log10(raw)));
+  const m = raw / step;
+  if (m >= 5) step *= 5;
+  else if (m >= 2) step *= 2;
+  return {
+    min: +(Math.floor(lo / step) * step).toFixed(6),
+    max: +(Math.ceil(hi / step) * step).toFixed(6),
+  };
+}
+
+function etfFmtTooltip(v) {
+  if (!etfIsNum(v)) return '—';
+  return v.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+}
+
+function etfErrText(e) {
+  if (e && e.name === 'AbortError') return '加载超时，请稍后重试';
+  return (e && e.message) ? e.message : String(e || '未知错误');
+}
+
+function etfMetricCell(block) {
+  if (!block || !etfIsNum(block.chg)) {
+    return '<td><span class="etf-muted">—</span></td>';
+  }
+  const rateText = etfSigned(block.chg * 100, 2, '%');
+  let heat = '<span class="etf-heat-wrap"><span class="etf-heat"></span><span class="etf-heat-num etf-muted">—</span></span>';
+  if (etfIsNum(block.pct)) {
+    const pct = Math.max(0, Math.min(100, block.pct));
+    const color = etfHeatColor(pct);
+    heat = `<span class="etf-heat-wrap" title="历史分位 ${pct.toFixed(1)}%（0%=历史最冷，100%=历史最热）">`
+      + `<span class="etf-heat"><i style="width:${pct.toFixed(1)}%;background:${color}"></i></span>`
+      + `<span class="etf-heat-num" style="color:${color}">${pct.toFixed(1)}</span></span>`;
+  }
+  return `<td><div class="etf-metric"><span class="etf-metric-rate ${etfRateClass(block.chg)}">${rateText}</span>${heat}</div></td>`;
+}
+
+function etfTopRows(items) {
+  const ind = state.etfIndustry;
+  const cats = (ind.overview && ind.overview.categories) || [];
+  if (!Array.isArray(items) || !items.length) return '<div class="etf-empty">暂无数据</div>';
+  return '<div class="etf-rank-list">' + items.map((item, idx) => {
+    const cat = cats.find((c) => c.id === item.category_id);
+    const catName = cat ? cat.name : '';
+    const pctText = etfIsNum(item.change_pct) ? etfSigned(item.change_pct, 2, '%') : '—';
+    const pctLabel = etfIsNum(item.percentile) ? item.percentile.toFixed(1) : '—';
+    return `<div class="etf-rank-row" role="button" tabindex="0" data-cat="${escHtml(item.category_id || '')}" data-sub="${escHtml(item.name || '')}" title="点击查看 ${escHtml(cat ? cat.label : '')} · ${escHtml(item.name || '')}">
+      <span class="etf-rank-no">${idx + 1}</span>
+      <div class="etf-rank-main">
+        <div class="etf-rank-name">${escHtml(item.name || '—')}${catName ? `<span class="etf-rank-cat">${escHtml(catName)}</span>` : ''}</div>
+        <div class="etf-rank-sub">变动率 <span class="${etfRateClass(item.change_pct)}">${pctText}</span> · 历史分位 ${pctLabel}</div>
+      </div>
+      <div class="etf-rank-val ${etfRateClass(item.amount)}"><b>${etfSigned(item.amount, 1)}</b><small>亿份</small></div>
+    </div>`;
+  }).join('') + '</div>';
+}
+
+function etfBindTopRows(container) {
+  if (!container) return;
+  container.querySelectorAll('.etf-rank-row').forEach((row) => {
+    const activate = () => {
+      if (!row.dataset.cat) return;
+      etfSelectCategory(row.dataset.cat, { sub: row.dataset.sub || null, scroll: true });
+    };
+    row.addEventListener('click', activate);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
+    });
+  });
+}
+
+function etfShowWarning(message) {
+  const el = document.getElementById('etfWarning');
+  if (!el) return;
+  if (message) {
+    el.textContent = '⚠ ' + message;
+    el.classList.remove('hidden');
+  } else {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+}
+
+function etfRenderOverview() {
+  const ind = state.etfIndustry;
+  const d = ind.overview;
+  if (!d) return;
+  const m = d.meta || {};
+  const kpis = [
+    {
+      cls: '',
+      label: '最新份额日',
+      value: escHtml(m.end_date || '—'),
+      sub: `数据始于 ${escHtml(m.start_date || '—')} · 共 ${escHtml(String(m.trade_days ?? '—'))} 个交易日`,
+    },
+    {
+      cls: 'etf-kpi-week',
+      label: '近一周区间',
+      value: `${escHtml(String(m.week_days ?? '—'))} <small>个收盘日</small>`,
+      sub: `${escHtml(m.week_start || '—')} → ${escHtml(m.week_end || '—')}`,
+    },
+    {
+      cls: 'etf-kpi-hot',
+      label: '覆盖 ETF 标的',
+      value: `${escHtml(String(m.etf_count ?? '—'))} <small>只</small>`,
+      sub: `沪市 ${escHtml(String(m.sh_count ?? '—'))} 只 · 深市 ${escHtml(String(m.sz_count ?? '—'))} 只`,
+    },
+    {
+      cls: 'etf-kpi-count',
+      label: '细分行业覆盖',
+      value: `${escHtml(String(m.category_count ?? '—'))} <small>大类</small> · ${escHtml(String(m.subcategory_count ?? '—'))} <small>子类</small>`,
+      sub: '按份额变化率历史分位衡量冷热度',
+    },
+  ];
+  document.getElementById('etfKpis').innerHTML = kpis.map((k) =>
+    `<div class="etf-kpi ${k.cls}"><div class="etf-kpi-label">${k.label}</div><div class="etf-kpi-value">${k.value}</div><div class="etf-kpi-sub">${k.sub}</div></div>`
+  ).join('');
+
+  document.getElementById('etfNotice').innerHTML =
+    `<b>口径提示</b><span>${escHtml(d.disclaimer || '数据由交易所公开接口抓取，仅反映 ETF 份额状况；份额变动 ≠ 资金净流入，请谨慎参考。')}</span>`;
+  document.getElementById('etfSummaryNote').textContent =
+    `区间 = 近一周 ${m.week_days ?? '—'} 个收盘日（${m.week_start || '—'} → ${m.week_end || '—'}），即 ${Math.max(0, Number(m.week_days || 1) - 1)} 个交易日变动。分位 = 该子类本周变化率在其自身全部历史同口径变化率中的百分位。`;
+
+  const cats = d.categories || [];
+  const rows = (d.category_summary || []).map((item) => {
+    const cat = cats.find((c) => c.id === item.id);
+    const color = etfColor(cat && cat.color, '#4c8dff');
+    const selected = item.id && item.id === ind.category;
+    const cls = etfRateClass(item.change_pct);
+    return `<tr data-cat="${escHtml(item.id || '')}" class="${selected ? 'etf-row-selected' : ''}" title="点击查看 ${escHtml(item.label || '')}">
+      <td><span class="etf-summary-name"><i class="etf-rank-dot" style="background:${color}"></i>${escHtml(item.label || '—')}</span></td>
+      <td>${etfIsNum(item.current) ? item.current.toFixed(1) : '—'}</td>
+      <td>${etfIsNum(item.start) ? item.start.toFixed(1) : '—'}</td>
+      <td><span class="etf-rate ${cls}">${etfSigned(item.change_pct, 2, '%')}</span></td>
+    </tr>`;
+  }).join('');
+  const table = document.getElementById('etfCategoryTable');
+  table.innerHTML = `<thead><tr>
+      <th>大类</th>
+      <th>当前总份额<span class="etf-th-sub">亿份</span></th>
+      <th>区间首日份额<span class="etf-th-sub">亿份</span></th>
+      <th>区间变动比例<span class="etf-th-sub">最近一周</span></th>
+    </tr></thead><tbody>${rows || '<tr><td colspan="4" class="etf-empty">暂无汇总数据</td></tr>'}</tbody>`;
+  table.querySelectorAll('tbody tr[data-cat]').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      if (tr.dataset.cat) etfSelectCategory(tr.dataset.cat, { scroll: true });
+    });
+  });
+
+  const upBox = document.getElementById('etfTopUp');
+  const downBox = document.getElementById('etfTopDown');
+  upBox.innerHTML = etfTopRows(d.top_gainers);
+  downBox.innerHTML = etfTopRows(d.top_losers);
+  etfBindTopRows(upBox);
+  etfBindTopRows(downBox);
+
+  etfShowWarning(d.warning || '');
+  document.getElementById('etfFetchedAt').textContent =
+    `本地拉取时间：${d.fetched_at || '—'}${d.stale ? '（来自本地缓存）' : ''} · 数据由公开看板定时更新，本工具不做二次计算`;
+  document.getElementById('etfSubline').textContent =
+    `数据区间 ${m.start_date || '—'} ~ ${m.end_date || '—'} · 交易所披露 ETF 份额（亿份）· ${m.category_count ?? '—'} 大类行业冷热度与资金动向参考`;
+  const sourceLink = document.getElementById('etfSourceLink');
+  if (sourceLink && d.source_url) sourceLink.href = d.source_url;
+}
+
+function etfCurrentCategory() {
+  const ind = state.etfIndustry;
+  const d = ind.overview;
+  if (!d || !Array.isArray(d.categories)) return null;
+  return d.categories.find((c) => c.id === ind.category) || null;
+}
+
+function etfRenderCategoryDetail() {
+  const ind = state.etfIndustry;
+  const cat = etfCurrentCategory();
+  if (!cat) return;
+  const d = ind.overview;
+  document.getElementById('etfCategoryTitle').textContent = cat.label;
+  const current = etfIsNum(cat.summary && cat.summary.current)
+    ? cat.summary.current
+    : (cat.stats || []).reduce((sum, s) => sum + (etfIsNum(s.cur) ? s.cur : 0), 0);
+  const etfTotal = (cat.stats || []).reduce((sum, s) => sum + (etfIsNum(s.etf_count) ? s.etf_count : 0), 0);
+  const change = cat.summary ? cat.summary.change_pct : null;
+  document.getElementById('etfCategorySubtitle').textContent =
+    `当前合计 ${current.toFixed(1)} 亿份 · 近一周 ${etfSigned(change, 2, '%')} · ${(cat.stats || []).length} 个子类 / ${etfTotal} 只成分标的`;
+
+  const tabs = document.getElementById('etfCategoryTabs');
+  tabs.innerHTML = (d.categories || []).map((c) =>
+    `<button type="button" class="etf-cat-tab ${c.id === ind.category ? 'active' : ''}" data-cat="${escHtml(c.id)}" aria-pressed="${c.id === ind.category}">${escHtml(c.label)}</button>`
+  ).join('');
+  tabs.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => etfSelectCategory(btn.dataset.cat));
+  });
+
+  const stats = cat.stats || [];
+  const body = stats.map((s) => {
+    const focus = s.name === ind.focusSub ? ' etf-row-focus' : '';
+    return `<tr class="${focus.trim()}" data-sub="${escHtml(s.name)}">
+      <td><span class="etf-summary-name">${escHtml(s.name)}</span></td>
+      <td>${etfIsNum(s.cur) ? s.cur.toFixed(1) : '—'}</td>
+      <td>${etfIsNum(s.etf_count) ? escHtml(String(s.etf_count)) : '—'}</td>
+      ${etfMetricCell(s.w6)}
+      ${etfMetricCell(s.w60)}
+      ${etfMetricCell(s.w250)}
+    </tr>`;
+  }).join('');
+  document.getElementById('etfStatsTable').innerHTML = `<thead><tr>
+      <th>子类</th>
+      <th>当前份额<span class="etf-th-sub">亿份</span></th>
+      <th>成分<span class="etf-th-sub">只数</span></th>
+      <th>近一周<span class="etf-th-sub">变化率 / 历史分位</span></th>
+      <th>近3月<span class="etf-th-sub">变化率 / 历史分位</span></th>
+      <th>近1年<span class="etf-th-sub">变化率 / 历史分位</span></th>
+    </tr></thead><tbody>${body || '<tr><td colspan="6" class="etf-empty">该大类暂无子类数据</td></tr>'}</tbody>`;
+}
+
+function etfMarkCategorySelection() {
+  const ind = state.etfIndustry;
+  document.querySelectorAll('#etfCategoryTable tbody tr[data-cat]').forEach((tr) => {
+    tr.classList.toggle('etf-row-selected', tr.dataset.cat === ind.category);
+  });
+}
+
+function etfSetChartMode(mode) {
+  const loading = document.getElementById('etfChartLoading');
+  const error = document.getElementById('etfChartError');
+  const charts = document.getElementById('etfCharts');
+  if (!loading || !error || !charts) return;
+  loading.classList.toggle('hidden', mode !== 'loading');
+  error.classList.toggle('hidden', mode !== 'error');
+  charts.classList.toggle('hidden', mode !== 'ready');
+}
+
+function etfDisposeCharts() {
+  const ind = state.etfIndustry;
+  Object.keys(ind.instances || {}).forEach((key) => {
+    const chart = ind.instances[key];
+    try { if (chart && !chart.isDisposed()) chart.dispose(); } catch (e) { /* 忽略 */ }
+  });
+  ind.instances = {};
+}
+
+function etfConstituentsHtml(name) {
+  const ind = state.etfIndustry;
+  const map = (ind.overview && ind.overview.etfs) || {};
+  const arr = Array.isArray(map[name]) ? map[name].filter((e) => e && typeof e === 'object') : [];
+  let html = `<div class="etf-tip-name">${escHtml(name || '')}${arr.length ? ` · ${arr.length} 只` : ''}</div>`;
+  if (!arr.length) return html;
+  html += '<div class="etf-tip-note">按最新份额从大到小</div>';
+  if (arr.some((e) => e.x)) {
+    html += '<div class="etf-tip-warn">† 已无最新日数据（退市/清盘），按最后可得日回退</div>';
+  }
+  html += arr.map((e, i) =>
+    `<div class="etf-tip-row"><span class="etf-tip-rank">${i + 1}.</span> <span class="etf-tip-code">${escHtml(e.code || '')}</span> ${escHtml(e.name || '')}<span class="etf-tip-ex">（${escHtml(e.ex || '')}）</span>${e.x ? ' <span class="etf-tip-stale">†</span>' : ''}</div>`
+  ).join('');
+  return html;
+}
+
+function etfLegendOption(narrow) {
+  return {
+    type: 'scroll',
+    top: 6,
+    left: 8,
+    right: narrow ? 10 : 140,
+    itemWidth: 14,
+    itemHeight: 8,
+    itemGap: 12,
+    icon: 'roundRect',
+    textStyle: { color: '#aab4c3', fontSize: 11 },
+    pageIconSize: 10,
+    pageIconColor: '#8fb3f8',
+    pageIconInactiveColor: '#4b5565',
+    pageTextStyle: { color: '#8b96a8' },
+    tooltip: {
+      show: true,
+      confine: true,
+      enterable: true,
+      hideDelay: 400,
+      backgroundColor: 'rgba(16,22,33,.97)',
+      borderColor: '#35435b',
+      borderWidth: 1,
+      padding: [9, 11],
+      textStyle: { color: '#e6ebf2', fontSize: 12 },
+      extraCssText: 'max-height:360px;max-width:430px;overflow:auto;overscroll-behavior:contain;white-space:normal;box-shadow:0 8px 24px rgba(0,0,0,.35);border-radius:8px;line-height:1.55;',
+      formatter: function (p) { return etfConstituentsHtml((p && (p.name || p.value)) || ''); },
+    },
+  };
+}
+
+function etfAxisTooltip(percent) {
+  return {
+    trigger: 'axis',
+    confine: true,
+    enterable: true,
+    hideDelay: 350,
+    backgroundColor: 'rgba(16,22,33,.97)',
+    borderColor: '#35435b',
+    borderWidth: 1,
+    padding: [9, 11],
+    textStyle: { color: '#e6ebf2', fontSize: 12 },
+    extraCssText: 'max-height:360px;max-width:430px;overflow:auto;overscroll-behavior:contain;white-space:normal;box-shadow:0 8px 24px rgba(0,0,0,.35);border-radius:8px;line-height:1.55;',
+    axisPointer: { type: 'line', lineStyle: { color: 'rgba(139,150,168,.42)', type: 'dashed' } },
+    formatter: function (params) {
+      if (!Array.isArray(params) || !params.length) return '';
+      const title = params[0].axisValueLabel || params[0].axisValue || '';
+      const rows = params
+        .filter((p) => p && p.value !== null && p.value !== undefined && p.value !== '-' && Number.isFinite(Number(p.value)))
+        .slice()
+        .sort((a, b) => Number(b.value) - Number(a.value))
+        .map((p) => {
+          const value = Number(p.value);
+          const text = percent ? value.toFixed(1) + '%' : etfFmtTooltip(value) + ' 亿份';
+          return `<div class="etf-tip-line"><span>${p.marker || ''} ${escHtml(p.seriesName || '')}</span><b>${text}</b></div>`;
+        }).join('');
+      return `<div class="etf-tip-name">${escHtml(title)}</div>${rows}`;
+    },
+  };
+}
+
+function etfBaseChartOption(narrow) {
+  return {
+    backgroundColor: 'transparent',
+    animation: false,
+    textStyle: { fontFamily: '"Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif' },
+    legend: etfLegendOption(narrow),
+  };
+}
+
+function etfEndLabel(seriesName, color, percent) {
+  return {
+    show: true,
+    formatter: function (p) { return seriesName + ' ' + etfFmtNum(p.value, percent); },
+    color: color,
+    fontWeight: 600,
+    fontSize: 10.5,
+    backgroundColor: 'rgba(22,27,38,.9)',
+    padding: [2, 4],
+    borderRadius: 3,
+    overflow: 'break',
+  };
+}
+
+function etfDateZoom(dates) {
+  return [
+    { type: 'inside' },
+    {
+      type: 'slider',
+      height: 18,
+      bottom: 12,
+      showDetail: true,
+      borderColor: '#2a3444',
+      backgroundColor: '#111722',
+      fillerColor: 'rgba(76,141,255,.16)',
+      handleStyle: { color: '#4c8dff', borderColor: '#4c8dff' },
+      textStyle: { color: '#8b96a8', fontSize: 10 },
+      labelFormatter: function (v) { const d = dates[Math.round(v)]; return d ? d.slice(0, 7) : ''; },
+    },
+  ];
+}
+
+function etfSliceStart(dates, range) {
+  if (!range || !dates.length) return 0;
+  const last = dates[dates.length - 1];
+  const cut = (parseInt(last.slice(0, 4), 10) - range) + last.slice(4);
+  for (let i = 0; i < dates.length; i++) if (dates[i] >= cut) return i;
+  return 0;
+}
+
+function etfRatesFromFirstPositive(values) {
+  let base = null;
+  for (let i = 0; i < values.length; i++) {
+    if (etfIsNum(values[i]) && values[i] > 0) { base = values[i]; break; }
+  }
+  if (!base) return values.map(() => null);
+  return values.map((v) => (etfIsNum(v) && v > 0) ? Math.round(v / base * 1000) / 10 : null);
+}
+
+function etfRenderRawChart(el, chartData, narrow) {
+  const ind = state.etfIndustry;
+  const start = etfSliceStart(chartData.dates, ind.range);
+  const dates = chartData.dates.slice(start);
+  const series = (chartData.series || []).map((s) => ({
+    name: s.name, color: etfColor(s.color), values: s.values.slice(start),
+  }));
+  const chart = echarts.init(el);
+  ind.instances.raw = chart;
+  chart.setOption({
+    ...etfBaseChartOption(narrow),
+    tooltip: etfAxisTooltip(false),
+    grid: { left: narrow ? 50 : 68, right: narrow ? 18 : 172, top: 62, bottom: 76 },
+    xAxis: {
+      type: 'category', data: dates, boundaryGap: false,
+      axisLine: { lineStyle: { color: '#2a3444' } }, axisTick: { show: false },
+      axisLabel: { color: '#7c8799', fontSize: 10, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value', scale: true,
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(42,52,68,.55)', type: 'dashed' } },
+      axisLabel: { color: '#7c8799', fontSize: 10, formatter: (v) => etfFmtNum(v, false) },
+    },
+    dataZoom: etfDateZoom(dates),
+    series: series.map((s) => ({
+      name: s.name, type: 'line', data: s.values,
+      showSymbol: false, symbol: 'circle', symbolSize: 5, sampling: 'lttb',
+      lineStyle: { width: 2, opacity: .9 }, itemStyle: { color: s.color }, color: s.color,
+      emphasis: { focus: 'series' },
+      endLabel: narrow ? { show: false } : etfEndLabel(s.name, s.color, false),
+      labelLayout: { hideOverlap: true },
+    })),
+  });
+}
+
+function etfRenderNormChart(el, chartData, narrow) {
+  const ind = state.etfIndustry;
+  const start = etfSliceStart(chartData.dates, ind.range);
+  const dates = chartData.dates.slice(start);
+  const series = (chartData.series || []).map((s) => {
+    const values = s.values.slice(start);
+    return { name: s.name, color: etfColor(s.color), values: etfRatesFromFirstPositive(values) };
+  });
+  let mn = Infinity;
+  let mx = -Infinity;
+  let positiveCount = 0;
+  series.forEach((s) => s.values.forEach((v) => {
+    if (etfIsNum(v) && v > 0) { mn = Math.min(mn, v); mx = Math.max(mx, v); positiveCount++; }
+  }));
+  const useLog = positiveCount > 10 && Number.isFinite(mn) && mn > 0 && mx / mn > 50;
+  let logMin = null;
+  let logMax = null;
+  let linearMin = null;
+  let linearMax = null;
+  if (useLog) {
+    logMin = Math.pow(10, Math.floor(Math.log10(mn)));
+    const vv = mx * 1.15;
+    const e10 = Math.floor(Math.log10(vv));
+    const mm = vv / Math.pow(10, e10);
+    logMax = (mm <= 1 ? 1 : mm <= 2 ? 2 : mm <= 5 ? 5 : 10) * Math.pow(10, e10);
+  } else if (Number.isFinite(mn) && Number.isFinite(mx)) {
+    const rawLo = Math.min(mn, 100);
+    let lo = rawLo;
+    let hi = Math.max(mx, 100);
+    if (hi === lo) { hi = lo + Math.abs(lo || 1) * 0.02; lo -= Math.abs(lo || 1) * 0.02; }
+    const pad = (hi - lo) * 0.08;
+    const nice = etfNiceRange(rawLo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi + pad);
+    linearMin = nice.min;
+    linearMax = nice.max;
+  }
+  const chart = echarts.init(el);
+  ind.instances.norm = chart;
+  chart.setOption({
+    ...etfBaseChartOption(narrow),
+    tooltip: etfAxisTooltip(true),
+    grid: { left: narrow ? 54 : 72, right: narrow ? 18 : 172, top: 62, bottom: 76 },
+    xAxis: {
+      type: 'category', data: dates, boundaryGap: false,
+      axisLine: { lineStyle: { color: '#2a3444' } }, axisTick: { show: false },
+      axisLabel: { color: '#7c8799', fontSize: 10, hideOverlap: true },
+    },
+    yAxis: useLog ? {
+      type: 'log', min: logMin, max: logMax,
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(42,52,68,.55)', type: 'dashed' } },
+      axisLabel: { color: '#7c8799', fontSize: 10, formatter: (v) => etfFmtNum(v, true) },
+    } : {
+      type: 'value', min: linearMin, max: linearMax,
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(42,52,68,.55)', type: 'dashed' } },
+      axisLabel: { color: '#7c8799', fontSize: 10, formatter: (v) => etfFmtNum(v, true) },
+    },
+    dataZoom: etfDateZoom(dates),
+    series: series.map((s, idx) => {
+      const item = {
+        name: s.name, type: 'line', data: s.values,
+        showSymbol: false, symbol: 'circle', symbolSize: 5, sampling: 'lttb',
+        lineStyle: { width: 2.1, opacity: .9 }, itemStyle: { color: s.color }, color: s.color,
+        emphasis: { focus: 'series' },
+        endLabel: narrow ? { show: false } : etfEndLabel(s.name, s.color, true),
+        labelLayout: { hideOverlap: true },
+      };
+      if (!useLog) item.areaStyle = { color: s.color, opacity: .08, origin: 100 };
+      if (idx === 0) {
+        item.markLine = {
+          silent: true, symbol: 'none',
+          lineStyle: { color: '#8b96a8', type: 'dashed', width: 1.1, opacity: .62 },
+          label: { show: false }, data: [{ yAxis: 100 }],
+        };
+      }
+      return item;
+    }),
+  });
+}
+
+function etfRenderWeekChart(el, chartData, narrow) {
+  const ind = state.etfIndustry;
+  const dates = chartData.week_dates || [];
+  const series = (chartData.week_series || []).map((s) => ({
+    name: s.name, color: etfColor(s.color), values: s.values || [],
+  }));
+  let dev = 0;
+  series.forEach((s) => s.values.forEach((v) => {
+    if (etfIsNum(v)) dev = Math.max(dev, Math.abs(v - 100));
+  }));
+  const lim = dev <= 2.5 ? 2.5 : Math.ceil(dev * 10) / 10 * 1.15;
+  const chart = echarts.init(el);
+  ind.instances.week = chart;
+  chart.setOption({
+    ...etfBaseChartOption(narrow),
+    tooltip: etfAxisTooltip(true),
+    grid: { left: narrow ? 50 : 64, right: narrow ? 18 : 172, top: 62, bottom: 38 },
+    xAxis: {
+      type: 'category', data: dates, boundaryGap: false,
+      axisLine: { lineStyle: { color: '#2a3444' } }, axisTick: { show: false },
+      axisLabel: { color: '#7c8799', fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value', min: 100 - lim, max: 100 + lim, splitNumber: 4,
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(42,52,68,.55)', type: 'dashed' } },
+      axisLabel: { color: '#7c8799', fontSize: 10, formatter: (v) => Number(v).toFixed(1) + '%' },
+    },
+    series: series.map((s, idx) => {
+      const item = {
+        name: s.name, type: 'line', data: s.values,
+        showSymbol: true, symbol: 'circle', symbolSize: 5,
+        lineStyle: { width: 2.1, opacity: .9 }, itemStyle: { color: s.color }, color: s.color,
+        emphasis: { focus: 'series' },
+        areaStyle: { color: s.color, opacity: .10, origin: 100 },
+        endLabel: narrow ? { show: false } : etfEndLabel(s.name, s.color, true),
+        labelLayout: { moveOverlap: 'shiftY', hideOverlap: false },
+      };
+      if (idx === 0) {
+        item.markLine = {
+          silent: true, symbol: 'none',
+          lineStyle: { color: '#8b96a8', type: 'dashed', width: 1.1, opacity: .62 },
+          label: { show: false }, data: [{ yAxis: 100 }],
+        };
+      }
+      return item;
+    }),
+  });
+}
+
+function etfRenderCharts() {
+  const ind = state.etfIndustry;
+  const cid = ind.category;
+  const chartData = cid ? ind.charts[cid] : null;
+  if (!chartData) return;
+  etfDisposeCharts();
+  const rawEl = document.getElementById('etfChartRaw');
+  const normEl = document.getElementById('etfChartNorm');
+  const weekEl = document.getElementById('etfChartWeek');
+  const narrow = rawEl.clientWidth > 0 && rawEl.clientWidth < 680;
+  try {
+    etfRenderRawChart(rawEl, chartData, narrow);
+    etfRenderNormChart(normEl, chartData, narrow);
+    etfRenderWeekChart(weekEl, chartData, narrow);
+  } catch (e) {
+    console.error('ETF 行业图表渲染失败', e);
+    document.getElementById('etfChartErrorText').textContent = '图表渲染失败：' + etfErrText(e);
+    etfSetChartMode('error');
+  }
+}
+
+function etfResizeCharts() {
+  const panel = document.getElementById('panel-etf');
+  if (!panel || !panel.classList.contains('active')) return;
+  Object.keys(state.etfIndustry.instances || {}).forEach((key) => {
+    const chart = state.etfIndustry.instances[key];
+    try { if (chart && !chart.isDisposed()) chart.resize(); } catch (e) { /* 忽略 */ }
+  });
+}
+
+function etfLoadChartsFor(cid, force = false) {
+  const ind = state.etfIndustry;
+  if (!cid) return;
+  const seq = ++ind.chartSeq;
+  if (force) delete ind.charts[cid];
+  const cached = ind.charts[cid];
+  if (cached) {
+    ind.chartLoading = null;
+    ind.chartError = null;
+    etfSetChartMode('ready');
+    etfRenderCharts();
+    return;
+  }
+
+  ind.chartLoading = cid;
+  ind.chartError = null;
+  etfDisposeCharts();
+  etfSetChartMode('loading');
+
+  (async () => {
+    try {
+      const r = await fetchTimeout(API.etfIndustryCategory(cid), {}, 35000);
+      let d;
+      try { d = await r.json(); } catch (e) { throw new Error('服务返回了无法解析的数据'); }
+      if (!r.ok || !d.ok) throw new Error(d.error || `请求失败（HTTP ${r.status}）`);
+      if (!Array.isArray(d.dates) || !Array.isArray(d.series)) throw new Error('图表数据格式不完整');
+      if (seq !== ind.chartSeq || ind.category !== cid) return;
+      ind.charts[cid] = d;
+      ind.chartLoading = null;
+      etfSetChartMode('ready');
+      etfRenderCharts();
+    } catch (e) {
+      if (seq !== ind.chartSeq || ind.category !== cid) return;
+      ind.chartLoading = null;
+      ind.chartError = etfErrText(e);
+      document.getElementById('etfChartErrorText').textContent = '图表加载失败：' + ind.chartError;
+      etfSetChartMode('error');
+    }
+  })();
+}
+
+function etfSelectCategory(cid, opts = {}) {
+  const ind = state.etfIndustry;
+  const d = ind.overview;
+  if (!d || !Array.isArray(d.categories)) return;
+  if (!d.categories.some((c) => c.id === cid)) return;
+  ind.category = cid;
+  ind.focusSub = opts.sub || null;
+  try { localStorage.setItem('candle_etf_category', cid); } catch (e) { /* 忽略 */ }
+  etfMarkCategorySelection();
+  etfRenderCategoryDetail();
+  if (opts.scroll) {
+    const detail = document.getElementById('etfDetail');
+    if (detail) detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  etfLoadChartsFor(cid);
+}
+
+function etfSetRange(range) {
+  const ind = state.etfIndustry;
+  ind.range = range;
+  try { localStorage.setItem('candle_etf_range', String(range)); } catch (e) { /* 忽略 */ }
+  document.querySelectorAll('#etfRangeTabs button').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.range) === range);
+  });
+  if (ind.category && ind.charts[ind.category]) etfRenderCharts();
+}
+
+async function etfLoadIndustry(force = false) {
+  const ind = state.etfIndustry;
+  if (ind.loading) return;
+  ind.loading = true;
+  const seq = ++ind.loadSeq;
+  const refreshBtn = document.getElementById('etfRefreshBtn');
+  const hadOverview = !!ind.overview;
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = force ? '⏳ 同步中…' : '⏳ 加载中…';
+  }
+  if (!hadOverview) {
+    document.getElementById('etfLoading').classList.remove('hidden');
+    document.getElementById('etfError').classList.add('hidden');
+    document.getElementById('etfContent').classList.add('hidden');
+  }
+  try {
+    const r = await fetchTimeout(API.etfIndustryOverview(force), {}, force ? 45000 : 35000);
+    let d;
+    try { d = await r.json(); } catch (e) { throw new Error('服务返回了无法解析的数据'); }
+    if (!r.ok || !d.ok) throw new Error(d.error || `请求失败（HTTP ${r.status}）`);
+    if (seq !== ind.loadSeq) return;
+    ind.overview = d;
+    etfDisposeCharts();
+    ind.charts = {};
+    ind.chartSeq++;
+    ind.chartLoading = null;
+    ind.chartError = null;
+
+    if (!ind.restored) {
+      ind.restored = true;
+      try {
+        const savedRange = Number(localStorage.getItem('candle_etf_range'));
+        if ([0, 1, 3, 5].includes(savedRange)) ind.range = savedRange;
+      } catch (e) { /* 忽略 */ }
+    }
+    const categories = Array.isArray(d.categories) ? d.categories : [];
+    if (!ind.category || !categories.some((c) => c.id === ind.category)) {
+      let savedCat = null;
+      try { savedCat = localStorage.getItem('candle_etf_category'); } catch (e) { /* 忽略 */ }
+      ind.category = categories.some((c) => c.id === savedCat)
+        ? savedCat
+        : (categories[0] ? categories[0].id : null);
+    }
+    document.querySelectorAll('#etfRangeTabs button').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.range) === ind.range);
+    });
+
+    document.getElementById('etfLoading').classList.add('hidden');
+    document.getElementById('etfError').classList.add('hidden');
+    document.getElementById('etfContent').classList.remove('hidden');
+    etfRenderOverview();
+    if (ind.category) {
+      etfSelectCategory(ind.category);
+    } else {
+      etfSetChartMode('error');
+      document.getElementById('etfChartErrorText').textContent = '数据源没有返回行业分类';
+    }
+  } catch (e) {
+    if (seq !== ind.loadSeq) return;
+    const message = etfErrText(e);
+    if (hadOverview && ind.overview) {
+      etfShowWarning(`刷新失败：${message}。当前仍展示上次成功加载的数据。`);
+    } else {
+      document.getElementById('etfLoading').classList.add('hidden');
+      document.getElementById('etfError').classList.remove('hidden');
+      document.getElementById('etfContent').classList.add('hidden');
+      document.getElementById('etfErrorText').textContent = message;
+    }
+  } finally {
+    if (seq === ind.loadSeq) {
+      ind.loading = false;
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = '🔄 刷新数据';
+      }
+    }
+  }
+}
+
+function etfIndustryEnter() {
+  const ind = state.etfIndustry;
+  if (!ind.overview && !ind.loading) {
+    etfLoadIndustry(false);
+  } else {
+    requestAnimationFrame(() => {
+      if (ind.category && ind.charts[ind.category] && !ind.chartError) {
+        if (!Object.keys(ind.instances || {}).length) etfRenderCharts();
+        else etfResizeCharts();
+      } else {
+        etfResizeCharts();
+      }
+    });
+  }
+}
+
+function bindEtfIndustryUI() {
+  if (bindEtfIndustryUI.bound) return;
+  bindEtfIndustryUI.bound = true;
+  const refreshBtn = document.getElementById('etfRefreshBtn');
+  const retryBtn = document.getElementById('etfRetryBtn');
+  const chartRetryBtn = document.getElementById('etfChartRetryBtn');
+  if (refreshBtn) refreshBtn.addEventListener('click', () => etfLoadIndustry(true));
+  if (retryBtn) retryBtn.addEventListener('click', () => etfLoadIndustry(false));
+  if (chartRetryBtn) chartRetryBtn.addEventListener('click', () => etfLoadChartsFor(state.etfIndustry.category, true));
+  document.querySelectorAll('#etfRangeTabs button').forEach((b) => {
+    b.addEventListener('click', () => etfSetRange(Number(b.dataset.range)));
+  });
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(etfResizeCharts, 140);
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bindEtfIndustryUI);
+} else {
+  bindEtfIndustryUI();
+}

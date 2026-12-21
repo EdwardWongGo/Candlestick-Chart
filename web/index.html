@@ -41,6 +41,7 @@
     <div class="tab" data-tab="ladder">🪜 连板天梯</div>
     <div class="tab" data-tab="lhb">🐉 龙虎榜</div>
     <div class="tab" data-tab="market">📊 市场分析</div>
+    <div class="tab" data-tab="etf">🏭 ETF行业</div>
     <div class="tab" data-tab="ranking">🏆 涨跌榜</div>
     <div class="tab" data-tab="news">📰 每日新闻</div>
     <div class="tab" data-tab="report">📑 个股研报</div>
@@ -289,6 +290,149 @@
     </main>
   </div>
   </div><!-- /panel-screener -->
+
+  <!-- ===================== 细分行业 ETF 动向 ===================== -->
+  <div class="tab-panel" id="panel-etf">
+    <div class="etf-wrap">
+      <div class="etf-head">
+        <div class="etf-title">
+          <h2>细分行业 ETF 动向追踪 <span class="etf-market-badge">沪深两市</span></h2>
+          <div class="etf-subline" id="etfSubline">上交所 / 深交所公开披露的 ETF 份额 · 行业轮动与资金动向参考</div>
+        </div>
+        <div class="etf-actions">
+          <a class="etf-link" id="etfSourceLink" href="https://brfg.github.io/etf-tracker/%E8%A1%8C%E4%B8%9A%E7%AB%99/" target="_blank" rel="noopener noreferrer" title="打开原始公开看板">原始看板 ↗</a>
+          <button type="button" class="ghost-btn" id="etfRefreshBtn" title="忽略本地缓存，重新从公开看板拉取最新数据">🔄 刷新数据</button>
+        </div>
+      </div>
+
+      <div class="etf-banner hidden" id="etfWarning"></div>
+
+      <div class="etf-state" id="etfLoading">
+        <div class="etf-spinner"></div>
+        <div class="etf-state-title">正在获取行业 ETF 动向…</div>
+        <div class="etf-state-sub">首次打开需要从公开看板同步全部大类的数据，约需几秒。</div>
+      </div>
+      <div class="etf-state etf-state-error hidden" id="etfError">
+        <div class="etf-state-icon">⚠️</div>
+        <div class="etf-state-title">行业 ETF 数据加载失败</div>
+        <div class="etf-state-sub" id="etfErrorText"></div>
+        <div class="etf-state-actions">
+          <button type="button" class="ghost-btn" id="etfRetryBtn">重新加载</button>
+          <a class="ghost-btn etf-link-btn" href="https://brfg.github.io/etf-tracker/%E8%A1%8C%E4%B8%9A%E7%AB%99/" target="_blank" rel="noopener noreferrer">前往原始看板 ↗</a>
+        </div>
+      </div>
+
+      <div id="etfContent" class="hidden">
+        <div class="etf-kpis" id="etfKpis"></div>
+        <div class="etf-notice" id="etfNotice"></div>
+
+        <div class="etf-overview-grid">
+          <section class="etf-card etf-summary-card">
+            <div class="etf-card-head">
+              <div>
+                <h3>各大类份额与近期变动</h3>
+                <p>单位：亿份 · 份额增加标红，减少标绿</p>
+              </div>
+              <span class="etf-pill">点击大类下钻</span>
+            </div>
+            <div class="etf-table-scroll">
+              <table class="etf-table etf-summary-table" id="etfCategoryTable"></table>
+            </div>
+            <p class="etf-note" id="etfSummaryNote"></p>
+          </section>
+
+          <div class="etf-top-lists">
+            <section class="etf-card etf-top-card">
+              <div class="etf-card-head">
+                <div>
+                  <h3 class="etf-up-title">近一周份额增加 TOP 5</h3>
+                  <p>单位：亿份 · 变动率与历史分位</p>
+                </div>
+              </div>
+              <div id="etfTopUp"></div>
+            </section>
+            <section class="etf-card etf-top-card">
+              <div class="etf-card-head">
+                <div>
+                  <h3 class="etf-down-title">近一周份额减少 TOP 5</h3>
+                  <p>单位：亿份 · 变动率与历史分位</p>
+                </div>
+              </div>
+              <div id="etfTopDown"></div>
+            </section>
+          </div>
+        </div>
+
+        <section class="etf-card etf-detail" id="etfDetail">
+          <div class="etf-detail-head">
+            <div>
+              <div class="etf-detail-eyebrow">细分行业下钻</div>
+              <h3 id="etfCategoryTitle">—</h3>
+              <p id="etfCategorySubtitle"></p>
+            </div>
+            <div class="etf-range-wrap">
+              <span>图表区间</span>
+              <div class="etf-range" id="etfRangeTabs">
+                <button type="button" data-range="1">1年</button>
+                <button type="button" data-range="3">3年</button>
+                <button type="button" data-range="5">5年</button>
+                <button type="button" data-range="0" class="active">全部</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="etf-cat-tabs" id="etfCategoryTabs"></div>
+          <div class="etf-table-scroll">
+            <table class="etf-table etf-stats-table" id="etfStatsTable"></table>
+          </div>
+          <p class="etf-note etf-stats-note">冷热度：近3月 = 60 个交易日份额变化率，近1年 = 250 个交易日份额变化率；分位为该变化率在子类自身全部历史中的百分位，0% = 历史最冷，100% = 历史最热。</p>
+
+          <div class="etf-charts-head">
+            <h4>份额走势与冷热度</h4>
+            <span>悬停顶部图例色块可查看该子类全部成分 ETF（按最新份额从大到小）</span>
+          </div>
+          <div id="etfChartLoading" class="etf-chart-loading hidden">
+            <div class="etf-spinner etf-spinner-sm"></div>正在加载图表…
+          </div>
+          <div id="etfChartError" class="etf-chart-loading etf-chart-error hidden">
+            <span id="etfChartErrorText">图表加载失败</span>
+            <button type="button" class="ghost-btn" id="etfChartRetryBtn">重试</button>
+          </div>
+          <div id="etfCharts">
+            <div class="etf-chart-block">
+              <div class="etf-chart-title">
+                <h4>ETF 份额变化全景</h4>
+                <p>各子类全部成分 ETF 当日份额合计（亿份，交易所清算后数据）；纵轴按可见区间自动取值</p>
+              </div>
+              <div class="etf-chart" id="etfChartRaw"></div>
+            </div>
+            <div class="etf-chart-block">
+              <div class="etf-chart-title">
+                <h4>长期份额变化率</h4>
+                <p>以所选区间内各子类首个有效份额为 100 做归一化，比较不同份额体量子类的相对扩张速度（非收益率）</p>
+              </div>
+              <div class="etf-chart" id="etfChartNorm"></div>
+            </div>
+            <div class="etf-chart-block">
+              <div class="etf-chart-title">
+                <h4>近一周份额变化率 <span class="etf-mini-badge">每个收盘日</span></h4>
+                <p>近一周各子类首个有效份额归一为 100%，纵轴以 100% 为中轴，默认 ±2.5%、超出时自动放宽</p>
+              </div>
+              <div class="etf-chart short" id="etfChartWeek"></div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="etf-footer">
+          <div>
+            数据口径与原始看板：<a href="https://github.com/BRFG/etf-tracker" target="_blank" rel="noopener noreferrer">BRFG/etf-tracker</a>（上交所 / 深交所公开披露的 ETF 份额，清算后数据）。
+            份额变动 ≠ 资金净流入；ETF 份额折算（拆分 / 合并）可能造成跳变，请结合公告与其他信息判断。
+          </div>
+          <div id="etfFetchedAt"></div>
+        </footer>
+      </div>
+    </div>
+  </div>
 
   <!-- ===================== 个股研报面板 ===================== -->
   <div class="tab-panel" id="panel-report">
