@@ -124,6 +124,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     restoreCachedResult();   // 恢复最近一次筛选结果（无需重新计算）
     initSyncStatus();        // 显示上次数据同步时间
     initDataSource();        // 数据来源选择器（本地/服务器/上传）
+    resumeSyncIfActive();    // 刷新页面后若同步仍在进行，恢复进度条并继续轮询
     loadHistory();           // 加载历史筛选结果栏
   } catch (e) {
     console.error('加载元信息失败', e);
@@ -1109,6 +1110,50 @@ async function initSyncStatus() {
   refreshLocalStatus();
 }
 
+// 刷新页面时，若后端仍有同步任务在跑，恢复进度条并继续轮询
+// （否则按 F5 后同步进度会消失，用户不知道同步还在进行）
+async function resumeSyncIfActive() {
+  try {
+    const s = await (await fetchTimeout(API.syncStatus, {}, 15000)).json();
+    const p = (s && s.progress) || {};
+    if (!p.active) return;
+    state.serverSyncing = true;
+    setSyncControls(true);
+    // 进度条 #serverProgress 在 #srcServer 面板内，而该面板仅在数据来源=「服务器」时显示。
+    // 刷新后 dataSource 回到默认 local，面板被 hidden → 光去掉 progress 的 hidden 也看不见。
+    // 这里把数据来源切到「服务器」并显示服务器面板（不走 onDataSourceChange，避免清空结果状态）。
+    const dsSel = document.getElementById('dataSource');
+    if (dsSel && dsSel.value !== 'server') {
+      dsSel.value = 'server';
+      state.dataSource = 'server';
+    }
+    const localPanel = document.getElementById('srcLocal');
+    const uploadPanel = document.getElementById('srcUpload');
+    const serverPanel = document.getElementById('srcServer');
+    if (localPanel) localPanel.classList.add('hidden');
+    if (uploadPanel) uploadPanel.classList.add('hidden');
+    if (serverPanel) serverPanel.classList.remove('hidden');
+    const statusEl = document.getElementById('serverStatus');
+    const progressEl = document.getElementById('serverProgress');
+    const progressFill = document.getElementById('serverProgressFill');
+    const progressText = document.getElementById('serverProgressText');
+    statusEl.textContent = '同步中…';
+    statusEl.className = 'src-status';
+    progressEl.classList.remove('hidden');
+    if (p.total > 0 && p.done >= 0) {
+      progressFill.style.width = Math.min(100, Math.round((p.done / p.total) * 100)) + '%';
+      progressText.textContent = `同步中 ${Math.round((p.done / p.total) * 100)}%（${p.done}/${p.total}）${p.msg ? ' · ' + p.msg : ''}`;
+    }
+    try {
+      await pollSyncProgress(statusEl, progressFill, progressText);
+    } finally {
+      state.serverSyncing = false;
+      setSyncControls(false);
+      progressEl.classList.add('hidden');
+    }
+  } catch (e) { /* 忽略，不影响页面初始化 */ }
+}
+
 // ===================== 数据来源选择器（本地 / 服务器 / 上传） =====================
 function initDataSource() {
   refreshLocalStatus();   // 刷新上次同步时间 + 缓存空检测
@@ -1145,9 +1190,19 @@ async function refreshLocalStatus() {
     const el = document.getElementById('srcSyncTime');
     if (el) {
       const files = d.cache_files ?? 0;
-      el.textContent = d.last_sync
-        ? `上次同步：${d.last_sync} · 本地缓存 ${files} 个文件`
-        : `上次同步：尚未同步 · 本地缓存 ${files} 个文件`;
+      const dataDate = d.data_date || '';
+      // 数据最新交易日 vs 今天：差 1 个交易日以上 → 提醒可能需要更新
+      let dateTxt = dataDate ? dataDate : '未知';
+      if (dataDate) {
+        const today = new Date();
+        const ymd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+        if (dataDate < ymd) {
+          // 只对工作日提醒（周末数据本来就停在周五）
+          const dow = today.getDay();
+          if (dow !== 0 && dow !== 6) dateTxt = `<span class="stale-date">${dataDate}</span>`;
+        }
+      }
+      el.innerHTML = `数据更新于：<b>${dateTxt}</b> · 上次同步：${d.last_sync || '尚未同步'} · 本地缓存 ${files} 个文件`;
     }
     // 本地缓存为空 → 「本地数据」选项置灰禁用
     const localOpt = document.querySelector('#dataSource option[value="local"]');
@@ -1189,22 +1244,27 @@ function onDataSourceChange() {
 /**
  * 同步期间锁定/恢复相关控件：
  *  - 锁定：禁止「开始筛选」；禁止「数据来源」「数据服务器」下拉与自定义地址输入；
- *           显示「⏹ 中断」按钮（此时「连接」按钮保持禁用）。
+ *           禁止「连接」按钮与「同步级别」复选框；显示「⏹ 中断」按钮。
  *  - 恢复：全部还原为可操作，隐藏中断按钮。
  */
 function setSyncControls(locking) {
-  const ids = ['scanBtn', 'dataSource', 'serverPreset', 'serverAddr'];
+  const ids = ['scanBtn', 'dataSource', 'serverPreset', 'serverAddr',
+               'syncLvDaily', 'syncLvWeekly', 'syncLvMonthly'];
   for (const id of ids) {
     const el = document.getElementById(id);
     if (el) el.disabled = locking;
   }
+  // 「同步级别」的 label 加禁用类（不依赖 :has()，兼容性好）
+  document.querySelectorAll('.sync-lv').forEach((lb) => {
+    lb.classList.toggle('is-disabled', locking);
+  });
   const cancelBtn = document.getElementById('serverCancel');
   if (cancelBtn) {
     cancelBtn.classList.toggle('hidden', !locking);
     if (!locking) { cancelBtn.disabled = false; cancelBtn.textContent = '⏹ 中断'; }
   }
   const connectBtn = document.getElementById('serverConnect');
-  if (connectBtn && !locking) connectBtn.disabled = false;
+  if (connectBtn) connectBtn.disabled = locking;
 }
 
 async function onServerConnect() {
@@ -1987,7 +2047,7 @@ function rankingTable(rows, up) {
   const head = `<tr><th>#</th><th>代码</th><th>名称</th><th>板块</th><th>区间涨跌幅</th>
     <th>期初（收盘）</th><th>期末（收盘）</th></tr>`;
   const body = rows.map((x, i) => `
-    <tr class="clickable" data-code="${x.code}">
+    <tr class="clickable" data-code="${x.code}" data-side="${up ? 'up' : 'down'}">
       <td>${i + 1}</td>
       <td class="cell-code">${x.code}</td>
       <td>${x.name || '—'}</td>
@@ -2048,12 +2108,22 @@ function renderRanking(d) {
   const sel = document.getElementById('rkSelect');
   if (sel) sel.addEventListener('change', () => { state.rankingKey = sel.value; loadRanking(); });
   box.querySelectorAll('tr.clickable').forEach((tr) => {
-    tr.addEventListener('click', () => openRankingKline(tr.dataset.code));
+    tr.addEventListener('click', () => openRankingKline(tr.dataset.code, tr.dataset.side, d));
   });
 }
 
-function openRankingKline(code) {
-  if (typeof openKline === 'function') openKline(code, 'daily');
+// 涨跌榜点击个股：侧栏列出「同一张榜单」（涨幅前 20 或 跌幅前 20），
+// 这样弹窗顶部的 ‹ / ›（及 ← → 键）就在该榜单内上下切换
+function openRankingKline(code, side, d) {
+  if (typeof openKline !== 'function') return;
+  const rows = side === 'up' ? (d && d.up) : (d && d.down);
+  const base = rows && rows.length ? rows : null;
+  const group = base ? {
+    list: base.map((x) => ({ code: x.code, name: x.name || '',
+                             change_pct: (typeof x.pct === 'number' ? x.pct : null) })),
+    label: side === 'up' ? '涨幅前 20' : '跌幅前 20',
+  } : null;
+  openKline(code, 'daily', null, group);
 }
 
 function renderEventData(tab, sub, data) {

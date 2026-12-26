@@ -54,11 +54,11 @@
           <option value="server">🌐 服务器</option>
           <option value="upload">📁 上传文件</option>
         </select>
+        <!-- 数据时间（所有数据来源共用）：数据最新交易日 + 上次同步时间 -->
+        <div class="src-hint src-sync-time" id="srcSyncTime">数据更新于：—</div>
 
         <!-- 本地数据 -->
-        <div id="srcLocal" class="src-panel">
-          <div class="src-hint" id="srcSyncTime">上次同步：—</div>
-        </div>
+        <div id="srcLocal" class="src-panel"></div>
 
         <!-- 服务器 -->
         <div id="srcServer" class="src-panel hidden">

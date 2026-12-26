@@ -784,6 +784,10 @@ body {
 }
 .src-panel { margin-top: 4px; }
 .src-hint { font-size: 11px; color: var(--text-dim); }
+.src-sync-time { margin-top: 6px; line-height: 1.6; }
+.src-sync-time b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 数据最新交易日 < 今天（工作日）→ 标黄提示可能需要更新 */
+.stale-date { color: var(--resonance); font-weight: 600; }
 .src-row { display: flex; gap: 8px; margin-bottom: 8px; }
 .src-row-center { align-items: center; }
 /* 同步级别勾选 */
@@ -792,6 +796,9 @@ body {
   font-size: 12px; color: var(--text-dim); cursor: pointer;
 }
 .sync-lv input { accent-color: var(--accent); margin: 0; }
+/* 同步进行中：级别复选框禁用时整项置灰 */
+.sync-lv input:disabled { opacity: .45; cursor: not-allowed; }
+.sync-lv.is-disabled { color: var(--text-faint); cursor: not-allowed; opacity: .6; }
 .src-input {
   flex: 1; min-width: 0; padding: 8px 10px; border-radius: 6px; font-size: 12px;
   background: var(--bg-card); border: 1px solid var(--border); color: var(--text);

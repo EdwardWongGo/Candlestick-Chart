@@ -341,9 +341,45 @@ def scan_last():
     })
 
 
-# ---------------------------------------------------------------------------
-# 数据同步（同步服务器数据）
-# ---------------------------------------------------------------------------
+def _latest_data_date() -> str:
+    """本地日线缓存里最新的交易日（抽样末行读取，避免全量扫描 5000 个 CSV）。
+
+    取 data/daily 下若干 CSV 的末行 dt 的最大值；约读 30 个文件，耗时 ~1ms。
+    """
+    try:
+        d = os.path.join(config.DATA_DIR, "daily")
+        if not os.path.isdir(d):
+            return ""
+        names = [n for n in os.listdir(d) if n.endswith(".csv")]
+        if not names:
+            return ""
+        # 等距抽样（避免只挑到停牌股/新股，覆盖头中尾）
+        if len(names) > 30:
+            step = max(1, len(names) // 30)
+            names = names[::step][:30]
+        latest = ""
+        for n in names:
+            p = os.path.join(d, n)
+            try:
+                with open(p, "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    size = f.tell()
+                    # 末尾 ~200 字节足够覆盖最后一两行（单行约 40 字节）
+                    f.seek(max(0, size - 200))
+                    tail = f.read().decode("utf-8", errors="ignore")
+                for line in reversed(tail.strip().splitlines()):
+                    dt = line.split(",", 1)[0].strip()
+                    if len(dt) == 10 and dt[4] == "-" and dt[7] == "-":
+                        if dt > latest:
+                            latest = dt
+                        break
+            except Exception:
+                continue
+        return latest
+    except Exception:
+        return ""
+
+
 @app.route("/api/sync/status")
 def sync_status():
     """返回上次数据同步时间、同步统计、本地缓存状态与进行中的同步进度。"""
@@ -360,6 +396,8 @@ def sync_status():
     except Exception:
         pass
     st["cache_files"] = cache_files
+    # 数据最新交易日：让操作者一眼判断数据是否过期（如今天 12-26，数据只到 12-25 → 提示）
+    st["data_date"] = _latest_data_date()
     st["progress"] = {
         "active": _SYNC_STATE["active"],
         "done": _SYNC_STATE["done"],
