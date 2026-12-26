@@ -15,6 +15,8 @@ data/
 ├── backfill_state.json # 历史回补进度（断点续跑）
 ├── industry.json      # 个股行业归属缓存（东财 f100，7 天有效）
 ├── concepts.json      # 概念题材索引缓存（7 天有效，含 em / tdx 两个源）
+├── risk_watch.json    # ST/暴雷风险清单缓存（12 小时有效）
+├── risk_ann/          # 单股风险公告命中缓存（12 小时有效）
 ├── themes.json        # 【入库】自定义题材配置（精确名单 + 别名映射）
 ├── universe.csv       # 全市场股票池缓存
 └── sync_meta.json     # 上次数据同步时间
@@ -62,3 +64,4 @@ data/
 - 删除 `daily/weekly/monthly/` 后，可通过「服务器」连接重新全量同步；
   也可用 `python app/repair_cache.py --dry-run` 先体检是否存在日期断层。
 - 删除 `industry.json` / `concepts.json` 后，下次生成报告会自动重建（概念约 15 秒）。
+- 删除 `risk_watch.json` / `risk_ann/` 后，下次打开「ST预警」会重新构建（约 20 秒）。

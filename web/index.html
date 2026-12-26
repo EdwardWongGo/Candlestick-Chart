@@ -42,6 +42,7 @@
     <div class="tab" data-tab="lhb">🐉 龙虎榜</div>
     <div class="tab" data-tab="market">📊 市场分析</div>
     <div class="tab" data-tab="etf">🏭 ETF行业</div>
+    <div class="tab" data-tab="risk">⚠️ ST预警</div>
     <div class="tab" data-tab="ranking">🏆 涨跌榜</div>
     <div class="tab" data-tab="news">📰 每日新闻</div>
     <div class="tab" data-tab="report">📑 个股研报</div>
@@ -290,6 +291,55 @@
     </main>
   </div>
   </div><!-- /panel-screener -->
+
+  <!-- ===================== ST 与暴雷预警 ===================== -->
+  <div class="tab-panel" id="panel-risk">
+    <div class="risk-wrap">
+      <div class="risk-head">
+        <div class="risk-title">
+          <h2>ST 与暴雷预警 <span class="etf-market-badge">全市场</span></h2>
+          <div class="risk-subline" id="riskSubline">风险警示股 + 业绩暴雷 + 风险公告 · 数据来自本地股票池与东财公开报表</div>
+        </div>
+        <div class="risk-actions">
+          <button type="button" class="ghost-btn" id="riskRefreshBtn" title="忽略缓存，重新拉取风险清单（约 20 秒）">🔄 刷新数据</button>
+        </div>
+      </div>
+
+      <div class="etf-state" id="riskLoading">
+        <div class="etf-spinner"></div>
+        <div class="etf-state-title">正在构建风险清单…</div>
+        <div class="etf-state-sub">首次构建需拉取全市场业绩报表与近期公告，约 20 秒；之后走 12 小时本地缓存。</div>
+      </div>
+      <div class="etf-state etf-state-error hidden" id="riskError">
+        <div class="etf-state-icon">⚠️</div>
+        <div class="etf-state-title">风险清单加载失败</div>
+        <div class="etf-state-sub" id="riskErrorText"></div>
+        <div class="etf-state-actions">
+          <button type="button" class="ghost-btn" id="riskRetryBtn">重新加载</button>
+        </div>
+      </div>
+
+      <div id="riskContent" class="hidden">
+        <div class="risk-kpis" id="riskKpis"></div>
+
+        <div class="risk-tabs" id="riskTabs"></div>
+
+        <div class="risk-filters">
+          <input type="text" id="riskSearch" class="risk-search" placeholder="搜索代码 / 名称，如 600519、万科" autocomplete="off">
+          <span class="risk-count" id="riskCount"></span>
+        </div>
+        <div class="risk-tagbar" id="riskTags"></div>
+
+        <div class="risk-table-scroll">
+          <table class="etf-table risk-table" id="riskTable"></table>
+        </div>
+        <p class="etf-note risk-note">
+          口径说明：ST / *ST 取自本地股票池名称；「连续亏损」为最近两期报告归母净利均为负；「业绩预亏 / 预减」取自东财业绩预告（预亏 / 首亏 / 续亏 → 预亏，预减 / 略减 → 预减）；
+          风险公告覆盖近 120 天（终止上市 / 立案调查 / 风险警示 / 纪律处分等关键词）。点击行可看该股 K 线。
+        </p>
+      </div>
+    </div>
+  </div>
 
   <!-- ===================== 细分行业 ETF 动向 ===================== -->
   <div class="tab-panel" id="panel-etf">

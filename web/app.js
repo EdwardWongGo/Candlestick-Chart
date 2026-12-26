@@ -37,6 +37,9 @@ const API = {
   marketKline: (symbol, tf) => `/api/market/kline?symbol=${symbol}&tf=${tf}&count=160`,
   etfIndustryOverview: (refresh = false) => `/api/etf-industry/overview${refresh ? '?refresh=1' : ''}`,
   etfIndustryCategory: (cid) => `/api/etf-industry/category/${encodeURIComponent(cid)}`,
+  // ST 与暴雷预警
+  riskOverview: (refresh = false) => `/api/risk/overview${refresh ? '?refresh=1' : ''}`,
+  riskStock: (code) => `/api/risk/stock/${encodeURIComponent(code)}`,
 };
 
 // A股配色：涨=红，跌=绿
@@ -98,6 +101,12 @@ const state = {
   actionDtOpen: false,      // 异动解析「跌停股」是否展开（默认折叠）
   eventTab: null,        // 当前市场事件模块
   eventData: null,       // 当前模块数据
+  riskData: null,        // ST 预警：最近一次加载的清单
+  riskLoaded: false,     // ST 预警：是否已加载过（切 Tab 回来不重复请求）
+  riskTab: 'all',        // ST 预警：当前分栏 all/st/forecast/ann
+  riskTag: 'all',        // ST 预警：当前标签筛选
+  riskKw: '',            // ST 预警：搜索关键词
+  riskForce: false,      // ST 预警：是否忽略缓存强制刷新
 };
 
 // ===================== 初始化 =====================
@@ -1797,10 +1806,12 @@ function switchTab(tab) {
   const isScreener = tab === 'screener';
   const isReport = tab === 'report';
   const isEtfIndustry = tab === 'etf';
+  const isRisk = tab === 'risk';
   document.getElementById('panel-screener').classList.toggle('active', isScreener);
   document.getElementById('panel-report').classList.toggle('active', isReport);
   document.getElementById('panel-etf').classList.toggle('active', isEtfIndustry);
-  document.getElementById('eventPanel').classList.toggle('hidden', isScreener || isReport || isEtfIndustry);
+  document.getElementById('panel-risk').classList.toggle('active', isRisk);
+  document.getElementById('eventPanel').classList.toggle('hidden', isScreener || isReport || isEtfIndustry || isRisk);
   if (isReport) {
     // 已有代码自动查询，否则聚焦输入框
     const inp = document.getElementById('reportCode');
@@ -1808,6 +1819,8 @@ function switchTab(tab) {
     else inp.focus();
   } else if (isEtfIndustry) {
     etfIndustryEnter();
+  } else if (isRisk) {
+    riskEnter();
   } else if (!isScreener) {
     loadEvent(tab);
   }
@@ -3793,6 +3806,8 @@ function renderKline(data) {
   }
 }
 
+
+
 // 行情面板：13 项中文字段（开/收/高/低/市值/流通值/动态市盈/换手/内盘/外盘/振幅/均价/成交额）
 function renderQuotePanel(q) {
   const box = document.getElementById('klineQuote');
@@ -5145,4 +5160,243 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', bindEtfIndustryUI);
 } else {
   bindEtfIndustryUI();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bindRiskUI);
+} else {
+  bindRiskUI();
+}
+
+// ===================== ST 与暴雷预警 =====================
+function riskErrText(e) {
+  return (e && (e.message || e)) || '未知错误';
+}
+
+function riskEnter() {
+  if (!state.riskLoaded) {
+    loadRisk(false);
+  } else {
+    renderRisk();
+  }
+}
+
+async function loadRisk(force) {
+  const loading = document.getElementById('riskLoading');
+  const errorBox = document.getElementById('riskError');
+  const content = document.getElementById('riskContent');
+  const btn = document.getElementById('riskRefreshBtn');
+  if (btn) { btn.disabled = true; btn.textContent = force ? '⏳ 重建中…' : '⏳ 加载中…'; }
+  if (!state.riskLoaded) {
+    loading.classList.remove('hidden');
+    errorBox.classList.add('hidden');
+    content.classList.add('hidden');
+  }
+  try {
+    const r = await fetchTimeout(API.riskOverview(force), {}, force ? 120000 : 120000);
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || `请求失败（HTTP ${r.status}）`);
+    state.riskData = d;
+    state.riskLoaded = true;
+    loading.classList.add('hidden');
+    errorBox.classList.add('hidden');
+    content.classList.remove('hidden');
+    renderRisk();
+  } catch (e) {
+    loading.classList.add('hidden');
+    errorBox.classList.remove('hidden');
+    document.getElementById('riskErrorText').textContent = riskErrText(e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 刷新数据'; }
+  }
+}
+
+// 分栏定义：all 全部 / st 仅 ST / forecast 业绩暴雷 / ann 风险公告
+const RISK_TABS = [
+  { key: 'all', zh: '全部风险' },
+  { key: 'st', zh: 'ST / *ST' },
+  { key: 'forecast', zh: '业绩暴雷' },
+  { key: 'ann', zh: '风险公告' },
+];
+
+function riskTabMatch(s, key) {
+  if (key === 'all') return true;
+  if (key === 'st') return !!s.st_type;
+  if (key === 'forecast') return (s.reasons || []).some((r) => ['业绩预亏', '业绩预减', '连续亏损', '本期亏损', '营收腰斩'].includes(r.tag));
+  if (key === 'ann') return (s.ann_level || 0) > 0;
+  return true;
+}
+
+function riskTagMatch(s, tag) {
+  if (!tag || tag === 'all') return true;
+  if (tag === 'ST') return !!s.st_type;
+  if (tag === '公告') return (s.ann_level || 0) > 0;
+  return (s.reasons || []).some((r) => r.tag === tag);
+}
+
+function riskFilteredStocks() {
+  const d = state.riskData || {};
+  const kw = (state.riskKw || '').trim().toLowerCase();
+  const list = d.stocks || [];
+  return list.filter((s) => {
+    if (!riskTabMatch(s, state.riskTab)) return false;
+    if (!riskTagMatch(s, state.riskTag)) return false;
+    if (kw) {
+      const hay = `${s.code} ${s.name} ${(s.reasons || []).map((r) => r.tag + r.text).join(' ')}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+}
+
+// 公告链接（东财公告正文页）：art_code → data.eastmoney.com/notices/detail/<art_code>.html
+function riskAnnHtml(a) {
+  const title = escHtml(a.title || '');
+  if (a.code) {
+    return `<a class="risk-ann-link" href="https://data.eastmoney.com/notices/detail/${encodeURIComponent(a.code)}.html" target="_blank" rel="noopener noreferrer">${title}</a>`;
+  }
+  return title;
+}
+
+function riskTagClass(tag) {
+  if (tag === 'ST' || tag === '*ST' || tag === '退市整理') return 'st';
+  if (['业绩预亏', '业绩预减', '连续亏损', '本期亏损', '营收腰斩', '面值退市风险'].includes(tag)) return 'loss';
+  if (['终止上市', '立案', '立案调查', '退市整理', '退市风险警示', '风险警示', '纪律处分', '公开谴责', '通报批评', '监管函', '问询函', '关注函', '担保逾期', '债务逾期', '资金占用', '违规担保'].includes(tag)) return 'ann';
+  return 'other';
+}
+
+function riskRenderKpis(d) {
+  const st = d.stats || {};
+  const box = document.getElementById('riskKpis');
+  const items = [
+    { label: '高危股（≥90）', value: st.high || 0, cls: 'high', sub: '*ST / 退市风险警示 / 终止上市' },
+    { label: '中危股（70~89）', value: st.mid || 0, cls: 'mid', sub: '连续亏损 / 续亏' },
+    { label: '中低危（<70）', value: st.low || 0, cls: '', sub: '单期亏损 / 营收腰斩' },
+    { label: 'ST / *ST 总数', value: st.st || 0, cls: 'st', sub: '名称带 ST 风险警示' },
+    { label: '风险公告命中', value: st.ann || 0, cls: 'ann', sub: '近 120 天公告关键词' },
+  ];
+  box.innerHTML = items.map((it) => `
+    <div class="risk-kpi ${it.cls}">
+      <div class="risk-kpi-label">${it.label}</div>
+      <div class="risk-kpi-value">${it.value}</div>
+      <div class="risk-kpi-sub">${it.sub}</div>
+    </div>`).join('');
+}
+
+function riskRenderTabs(d) {
+  const st = d.stats || {};
+  const total = d.total || 0;
+  const cnt = { all: total, st: st.st || 0, forecast: st.loss || 0, ann: st.ann || 0 };
+  const box = document.getElementById('riskTabs');
+  box.innerHTML = RISK_TABS.map((t) => `
+    <div class="risk-tab ${state.riskTab === t.key ? 'active' : ''}" data-key="${t.key}">
+      ${t.zh}<span class="cnt">${cnt[t.key] || 0}</span>
+    </div>`).join('');
+  box.querySelectorAll('.risk-tab').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.riskTab = el.dataset.key;
+      renderRisk();
+    });
+  });
+}
+
+function riskRenderTags(d) {
+  const box = document.getElementById('riskTags');
+  if (!box) return;
+  const tags = d.tags || [];
+  box.innerHTML = `<span class="risk-chip ${state.riskTag === 'all' ? 'active' : ''}" data-tag="all">全部</span>` +
+    tags.map((t) => `<span class="risk-chip ${state.riskTag === t.tag ? 'active' : ''}" data-tag="${t.tag}">${t.tag} ${t.count}</span>`).join('');
+  box.querySelectorAll('.risk-chip').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.riskTag = el.dataset.tag;
+      renderRisk();
+    });
+  });
+}
+
+function riskRenderTable(list) {
+  const box = document.getElementById('riskTable');
+  document.getElementById('riskCount').textContent = `共 ${list.length} 只`;
+  if (!list.length) {
+    box.innerHTML = '<tr><td colspan="7"><div class="risk-empty">没有符合条件的风险股票</div></td></tr>';
+    return;
+  }
+  const rows = list.map((s) => {
+    const pct = s.change_pct;
+    const pctHtml = (pct === null || pct === undefined)
+      ? '<span style="color:var(--text-faint)">—</span>'
+      : `<span style="color:${pct >= 0 ? 'var(--up)' : 'var(--down)'}">${pct >= 0 ? '+' : ''}${Number(pct).toFixed(2)}%</span>`;
+    const reasons = (s.reasons || []).map((r) =>
+      `<span class="risk-tag ${riskTagClass(r.tag)}">${r.tag}</span>`).join('');
+    const reasonText = (s.reasons || []).map((r) => r.text).filter(Boolean).join('；');
+    const anns = (s.ann || []).slice(0, 2).map((a) =>
+      `<div><span class="date">${a.date ? a.date.slice(5) : ''}</span><b>${a.keyword}</b> ${riskAnnHtml(a)}</div>`).join('');
+    const annMore = (s.ann || []).length > 2
+      ? `<span class="risk-sub">另有 ${(s.ann || []).length - 2} 条公告</span>` : '';
+    const profit = (s.netprofit === null || s.netprofit === undefined)
+      ? '—'
+      : `${(Number(s.netprofit) / 1e8).toFixed(2)} 亿`;
+    const profitYoy = (s.profit_yoy === null || s.profit_yoy === undefined) ? ''
+      : `<span class="risk-sub">同比 ${Number(s.profit_yoy).toFixed(1)}%</span>`;
+    return `<tr data-code="${s.code}">
+      <td><span class="risk-code">${s.code}</span></td>
+      <td><span class="risk-name ${s.st_type ? 'st' : ''}">${s.name || '—'}</span></td>
+      <td><span class="risk-sev ${s.tier}">${s.severity}</span></td>
+      <td>${reasons}<div class="risk-reason">${reasonText || '—'}</div></td>
+      <td>${profit}${profitYoy}</td>
+      <td>${pctHtml}</td>
+      <td><div class="risk-ann">${anns || '<span style="color:var(--text-faint)">—</span>'}</div>${annMore}</td>
+    </tr>`;
+  }).join('');
+  box.innerHTML = `<thead>
+      <tr>
+        <th style="width:78px">代码</th>
+        <th style="width:120px">名称</th>
+        <th style="width:64px">严重度</th>
+        <th>风险标签 / 说明</th>
+        <th style="width:110px">最近一期净利</th>
+        <th style="width:82px">涨跌幅</th>
+        <th style="width:360px">风险公告</th>
+      </tr>
+    </thead><tbody>${rows}</tbody>`;
+  box.querySelectorAll('tbody tr').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      if (typeof openKline !== 'function') return;
+      // 侧栏只列当前筛选后的风险股，便于上一只/下一只连续查看
+      const group = { list: list.map((s) => ({ code: s.code, name: s.name, change_pct: s.change_pct })), label: '风险清单' };
+      openKline(tr.dataset.code, 'daily', null, group);
+    });
+  });
+}
+
+function renderRisk() {
+  const d = state.riskData;
+  if (!d) return;
+  document.getElementById('riskSubline').textContent =
+    `风险警示股 + 业绩暴雷 + 风险公告 · 报告期 ${d.report_period || '—'} · 更新于 ${d.ts || '—'}`;
+  riskRenderKpis(d);
+  riskRenderTabs(d);
+  riskRenderTags(d);
+  const list = riskFilteredStocks();
+  riskRenderTable(list);
+}
+
+function bindRiskUI() {
+  if (bindRiskUI.bound) return;
+  bindRiskUI.bound = true;
+  const refreshBtn = document.getElementById('riskRefreshBtn');
+  const retryBtn = document.getElementById('riskRetryBtn');
+  const search = document.getElementById('riskSearch');
+  if (refreshBtn) refreshBtn.addEventListener('click', () => loadRisk(true));
+  if (retryBtn) retryBtn.addEventListener('click', () => loadRisk(false));
+  if (search) {
+    let t = null;
+    search.addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        state.riskKw = search.value || '';
+        if (state.riskLoaded) renderRisk();
+      }, 180);
+    });
+  }
 }

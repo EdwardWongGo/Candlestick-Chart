@@ -534,6 +534,41 @@ def sync_now():
 
 
 # ---------------------------------------------------------------------------
+# ST 与暴雷预警（风险警示股 / 业绩暴雷 / 风险公告）
+# ---------------------------------------------------------------------------
+@app.route("/api/risk/overview")
+def api_risk_overview():
+    """ST 与暴雷预警总览。?refresh=1 忽略缓存重建（约 20 秒）。"""
+    force = request.args.get("refresh", "").lower() in ("1", "true", "yes")
+    try:
+        from .risk_watch import get_risk_overview
+        return jsonify(get_risk_overview(force=force))
+    except Exception as e:
+        return jsonify({"error": str(e), "stocks": [], "stats": {}}), 500
+
+
+@app.route("/api/risk/stock/<code>")
+def api_risk_stock(code):
+    """单只股票风险提示（供 K 线弹窗使用）。"""
+    try:
+        from .risk_watch import get_stock_risk
+        return jsonify(get_stock_risk(code))
+    except Exception as e:
+        return jsonify({"error": str(e), "has_risk": False, "code": code}), 500
+
+
+@app.route("/api/risk/refresh", methods=["POST"])
+def api_risk_refresh():
+    """强制重建风险清单（?refresh=1 同效）。"""
+    try:
+        from .risk_watch import get_risk_overview
+        d = get_risk_overview(force=True)
+        return jsonify({"ok": True, "total": d.get("total", 0), "ts": d.get("ts")})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ---------------------------------------------------------------------------
 # 涨跌榜（年度 / 月度区间涨跌幅）
 # ---------------------------------------------------------------------------
 @app.route("/api/ranking")
