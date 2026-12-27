@@ -150,6 +150,56 @@ def delete_history(hid: str) -> bool:
     return False
 
 
+def _history_path(hid: str) -> Optional[str]:
+    """按 id 找到历史记录文件路径。"""
+    if not os.path.isdir(HISTORY_DIR):
+        return None
+    for f in os.listdir(HISTORY_DIR):
+        if f.endswith(".json") and hid in f:
+            return os.path.join(HISTORY_DIR, f)
+    return None
+
+
+def remove_rows(hid: str, rows: list) -> Optional[dict]:
+    """从一份历史记录的结果中删除指定行，并写回文件。
+
+    rows 为 [{code, timeframe}] 列表（同一个代码可能多个级别各有信号行，按 code+timeframe 唯一定位）。
+    返回 {id, removed, remaining, stats}；记录不存在返回 None。
+    """
+    path = _history_path(hid)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            rec = json.load(f)
+    except Exception:
+        return None
+    keys = {(str(r.get("code", "")).zfill(6) if str(r.get("code", "")).isdigit() else str(r.get("code", "")),
+             str(r.get("timeframe", ""))) for r in (rows or [])}
+    results = rec.get("results") or []
+    kept = [r for r in results
+            if (str(r.get("code", "")), str(r.get("timeframe", ""))) not in keys]
+    removed = len(results) - len(kept)
+    if removed:
+        rec["results"] = kept
+        # 同步更新摘要计数（匹配行数/股票数），避免列表显示与实际不一致
+        stats = rec.get("stats") or {}
+        stats["matched_rows"] = len(kept)
+        stats["matched_stocks"] = len({r.get("code") for r in kept if r.get("code")})
+        rec["stats"] = stats
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(rec, f, ensure_ascii=False)
+        except Exception:
+            return None
+    return {
+        "id": hid,
+        "removed": removed,
+        "remaining": len(kept),
+        "stats": rec.get("stats") or {},
+    }
+
+
 def _summary(rec: dict) -> dict:
     """生成历史记录摘要（不含完整 results，避免列表过重）。"""
     params = rec.get("params") or {}

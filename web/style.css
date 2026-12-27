@@ -672,6 +672,14 @@ body {
 .result-table tbody tr:hover { background: var(--bg-hover); }
 .result-table tbody tr.empty td { text-align: center; color: var(--text-faint); padding: 40px; cursor: default; }
 .cell-code { font-family: "SF Mono", "Consolas", monospace; color: var(--accent); }
+/* 历史结果：行内删除按钮（仅历史视图可见） */
+.result-table thead th.col-del { width: 36px; text-align: center; cursor: default; }
+.cell-del { width: 36px; text-align: center; }
+.row-del {
+  display: inline-block; color: var(--text-faint); font-size: 12px; line-height: 1;
+  padding: 2px 6px; border-radius: 4px; cursor: pointer; transition: all .12s;
+}
+.row-del:hover { color: var(--up); background: var(--up-bg); }
 .tag { padding: 2px 8px; border-radius: 4px; font-size: 11px; }
 .tag-up { background: var(--up-bg); color: var(--up); }
 .tag-down { background: var(--down-bg); color: var(--down); }
@@ -695,7 +703,14 @@ body {
   padding: 14px 20px; border-bottom: 1px solid var(--border);
 }
 .modal-title { font-size: 15px; font-weight: 600; }
-.modal-legend { display: flex; gap: 10px; flex-wrap: wrap; }
+.modal-legend { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+/* 后复权提示徽标：图上已按最新价还原为实际价，但数据仍为后复权口径 */
+.kfq-badge {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; color: #f5a623;
+  background: rgba(245, 166, 35, .12); border: 1px solid rgba(245, 166, 35, .45);
+  cursor: help;
+}
 .close-btn {
   margin-left: auto; background: none; border: none; color: var(--text-dim);
   font-size: 16px; cursor: pointer; padding: 4px 8px;

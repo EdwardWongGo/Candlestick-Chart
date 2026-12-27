@@ -799,6 +799,9 @@ function setTableColumns(mode) {
     const isKey = th.dataset.key === 'code' || th.dataset.key === 'name';
     th.classList.toggle('hidden', mode === 'upload' && !isKey);
   });
+  // 「删除」列：上传模式也隐藏（那里展示的是上传的代码列表，不是筛选结果）
+  const thDel = document.getElementById('thDel');
+  if (thDel) thDel.classList.toggle('hidden', mode === 'upload');
 }
 
 function showImportResult(data, fname, mode, addedCount) {
@@ -1582,6 +1585,9 @@ function renderResults() {
   emptyState.classList.add('hidden');
   table.classList.remove('hidden');
 
+  const delCell = state.viewingHistory
+    ? `<td class="cell-del"><span class="row-del" title="从历史结果中删除">✕</span></td>`
+    : '<td class="cell-del"></td>';
   tbody.innerHTML = pageList.map((r) => {
     const ytdCls = (r.ytd_change || 0) >= 0 ? 'num-up' : 'num-down';
     const ytd = r.ytd_change != null ? `${r.ytd_change >= 0 ? '+' : ''}${r.ytd_change}%` : '—';
@@ -1604,14 +1610,74 @@ function renderResults() {
       <td class="${ytdCls}">${ytd}</td>
       <td>${r.limit_1y || 0}</td>
       <td>${resonanceTag}</td>
+      ${delCell}
     </tr>`;
   }).join('');
 
   tbody.querySelectorAll('tr[data-code]').forEach((tr) => {
     tr.addEventListener('click', () => openKline(tr.dataset.code, tr.dataset.tf));
   });
+  if (state.viewingHistory) bindRowDelete(tbody);
 
   updatePagination(total, state.page, totalPages);
+}
+
+// 历史结果里「删除某行」：调后端把该行从历史记录 JSON 移除，成功后从 state.results 去掉并重绘
+async function deleteHistoryRows(rows) {
+  if (!state.viewingHistory || !rows || !rows.length) return;
+  const hid = state.viewingHistory.id;
+  try {
+    const r = await fetch(`/api/history/${encodeURIComponent(hid)}/rows`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || '删除失败，请重试'); return; }
+    // 从内存结果里也移除（按 code+timeframe 匹配）
+    const keys = new Set(rows.map((x) => `${x.code}|${x.timeframe}`));
+    state.results = state.results.filter((x) => !keys.has(`${x.code}|${x.timeframe}`));
+    // 同步二次筛选股票池 + 统计计数（供后续排序/分页重绘时显示正确数字）
+    state.historyPool = [...new Set(state.results.map((x) => x.code).filter(Boolean))];
+    if (state.scanStats) {
+      state.scanStats.matched_rows = state.results.length;
+      state.scanStats.matched_stocks = state.historyPool.length;
+    }
+    if (!state.results.length) { clearResult(); return; }
+    renderResults();
+    updateResultButtons();
+    // 恢复「历史结果」提示行（renderResults 里 renderStats 可能已改写 #stats）
+    const statsEl = document.getElementById('stats');
+    if (statsEl) statsEl.innerHTML = `📜 已加载历史结果 <b>${state.viewingHistory.ts || ''}</b> · 命中 <b>${state.results.length}</b> 条 · 二次筛选仅限这 <b>${state.historyPool.length}</b> 只股票　<a href="#" id="backToEmpty" style="color:var(--accent)">返回</a>`;
+    const back = document.getElementById('backToEmpty');
+    if (back) back.addEventListener('click', (e) => { e.preventDefault(); clearResult(); });
+    loadHistory();   // 刷新历史列表里的「命中 N 条」
+  } catch (e) {
+    alert('删除失败，请检查网络');
+  }
+}
+
+// 给结果表里的 .row-del 按钮绑定删除（历史结果视图下）
+function bindRowDelete(tbody) {
+  tbody.querySelectorAll('.row-del').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const tr = el.closest('tr');
+      if (!tr) return;
+      const code = tr.dataset.code || '';
+      const tf = tr.dataset.tf || '';
+      if (!confirm(`确定从历史结果中删除 ${code} ${tr.dataset.name || ''} 吗？`)) return;
+      if (tr.classList.contains('group-head')) {
+        // 分组汇总行：删该股票的所有级别结果行
+        const rows = (state.results || [])
+          .filter((x) => x.code === code)
+          .map((x) => ({ code: x.code, timeframe: x.timeframe }));
+        deleteHistoryRows(rows);
+      } else {
+        deleteHistoryRows([{ code, timeframe: tf }]);
+      }
+    });
+  });
 }
 
 // 按股票分组渲染：同股多级别折叠为一行（级别/形态聚合），点击汇总行展开各级别明细
@@ -1683,9 +1749,15 @@ function renderGroupedResults(list, get) {
       .map((z) => z.replace('线', '')).join('');
     const patterns = [...new Set(rows.map((r) => r.pattern_zh).filter(Boolean))].join('、');
     const maxVol = Math.max(...rows.map((r) => (r.volume_ratio_prev ?? r.volume_ratio)));
+    const delCell = state.viewingHistory
+      ? '<td class="cell-del"><span class="row-del" title="从历史结果中删除该级别">✕</span></td>'
+      : '<td class="cell-del"></td>';
+    const delGroup = state.viewingHistory
+      ? '<td class="cell-del"><span class="row-del" title="从历史结果中删除该股票全部级别">✕</span></td>'
+      : '<td class="cell-del"></td>';
     // 明细行（默认隐藏）
     const detailRows = rows.map((r) => `
-      <tr class="group-detail hidden" data-code="${r.code}" data-tf="${r.timeframe}" title="点击查看该级别K线">
+      <tr class="group-detail hidden" data-code="${r.code}" data-tf="${r.timeframe}" data-name="${r.name}" title="点击查看该级别K线">
         <td class="cell-code">${r.code}</td><td>${r.name}</td>
         <td><span class="tag tag-tf">${r.market_zh || '—'}</span></td>
         <td><span class="tag tag-tf">${r.timeframe_zh}</span></td>
@@ -1694,9 +1766,10 @@ function renderGroupedResults(list, get) {
         <td>${fmtCap(r.market_cap)}</td><td>${fmtCap(r.float_mcap)}</td>
         <td class="${ytdCls(r.ytd_change)}">${fmtYtd(r.ytd_change)}</td>
         <td>${r.limit_1y || 0}</td><td>${resoTag(r)}</td>
+        ${delCell}
       </tr>`).join('');
     // 汇总行
-    return `<tr class="group-head clickable" data-code="${best.code}" title="点击展开/收起该股各级别明细">
+    return `<tr class="group-head clickable" data-code="${best.code}" data-name="${best.name}" title="点击展开/收起该股各级别明细">
       <td class="cell-code">${best.code}</td><td>${best.name}</td>
       <td><span class="tag tag-tf">${best.market_zh || '—'}</span></td>
       <td><span class="tag tag-tf tag-group">${tfsZh}</span></td>
@@ -1705,6 +1778,7 @@ function renderGroupedResults(list, get) {
       <td>${fmtCap(best.market_cap)}</td><td>${fmtCap(best.float_mcap)}</td>
       <td class="${ytdCls(best.ytd_change)}">${fmtYtd(best.ytd_change)}</td>
       <td>${best.limit_1y || 0}</td><td>${resoTag(best)}</td>
+      ${delGroup}
     </tr>${detailRows}`;
   }).join('');
 
@@ -1728,6 +1802,7 @@ function renderGroupedResults(list, get) {
       openKline(tr.dataset.code, tr.dataset.tf);
     });
   });
+  if (state.viewingHistory) bindRowDelete(tbody);
   updatePagination(total, state.page, totalPages);
 }
 
@@ -3962,7 +4037,24 @@ function renderMinuteChart(data) {
 
 // 日/周/月蜡烛图 + 均线 + 成交量
 function renderCandleChart(data) {
-  const candles = data.candles;
+  // 后复权数据（老股累计分红导致前复权出现负价 → 后端整只切 hfq）：
+  // 价格轴按「最新收盘 = 真实报价」线性缩放，图上显示实际价；图例仍标注「后复权」。
+  let candles = data.candles;
+  let hfqScale = 1;
+  if (data.fq === 'hfq' && candles.length) {
+    const q = data.quote || {};
+    const lastClose = candles[candles.length - 1].close;
+    if (q.price > 0 && lastClose > 0 && Math.abs(q.price / lastClose - 1) > 1e-6) {
+      hfqScale = q.price / lastClose;
+      const mul = (v) => (v == null ? v : +(v * hfqScale).toFixed(4));
+      candles = candles.map((c) => ({
+        ...c,
+        open: mul(c.open), high: mul(c.high), low: mul(c.low), close: mul(c.close),
+        ma5: mul(c.ma5), ma10: mul(c.ma10), ma15: mul(c.ma15), ma20: mul(c.ma20),
+        ma120: mul(c.ma120), ma250: mul(c.ma250),
+      }));
+    }
+  }
   const dates = candles.map((c) => c.dt);
   // 全量历史默认聚焦最近 250 根，拖动底部缩放条可查看全部
   const zoomStart = dates.length > 250 ? ((dates.length - 250) / dates.length) * 100 : 0;
@@ -3974,10 +4066,12 @@ function renderCandleChart(data) {
 
   const ma = (k) => candles.map((c) => c[k]);
 
-  const fqText = data.fq === 'hfq' ? ' · 后复权（价格轴为复权价）' : '';
+  const fqText = data.fq === 'hfq'
+    ? `<span class="kfq-badge" title="该股前复权早期价为负（累计分红超过股价），数据为后复权口径；价格轴已按最新价 ${hfqScale !== 1 && data.quote ? data.quote.price : ''} 等比折算为实际价，形态与后复权完全一致">后复权 · 价格已按最新价折算为实际价</span>`
+    : '';
   const fbText = data.fallback ? ' · 全量数据暂不可用，显示最近缓存' : '';
   document.getElementById('modalLegend').innerHTML =
-    `<span style="color:var(--text-faint);font-size:12px">MA5/10/15/20/120/250 均线${fqText}${fbText}</span>`;
+    `<span style="color:var(--text-faint);font-size:12px">MA5/10/15/20/120/250 均线${fbText}</span>${fqText}`;
 
   const chart = echarts.init(document.getElementById('klineChart'), 'dark');
   state.klineChart = chart;

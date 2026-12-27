@@ -36,7 +36,7 @@ from .data.universe import parse_codes
 from .jobs import JobManager
 from .selftest import run_selftest
 from .sync import get_sync_status, sync_incremental
-from .history import list_history, load_history, delete_history
+from .history import list_history, load_history, delete_history, remove_rows as history_remove_rows_core
 from .market_events import (
     get_limit_board, get_lan_board, get_ladder, get_limit_picture,
     get_action_analysis,
@@ -670,6 +670,19 @@ def history_item(hid):
     if rec is None:
         return jsonify({"error": "历史记录不存在"}), 404
     return jsonify(rec)
+
+
+@app.route("/api/history/<hid>/rows", methods=["DELETE"])
+def history_delete_rows(hid):
+    """从某条历史记录的结果中删除指定个股行。body: {rows: [{code, timeframe}]}。"""
+    body = request.get_json(silent=True) or {}
+    rows = body.get("rows") or []
+    if not rows:
+        return jsonify({"error": "未指定要删除的行"}), 400
+    res = history_remove_rows_core(hid, rows)
+    if res is None:
+        return jsonify({"error": "历史记录不存在"}), 404
+    return jsonify(res)
 
 
 # ---------------------------------------------------------------------------
