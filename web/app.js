@@ -575,6 +575,7 @@ const LOCK_NUM_FIELDS = [
 ];
 const LOCK_BOOL_FIELDS = [
   ['above_ma250', 'aboveMa250'], ['exclude_st', 'excludeSt'],
+  ['exclude_dt_today', 'excludeDtToday'],
 ];
 
 function lockAllParams(hp) {
@@ -662,6 +663,8 @@ function resetFilterParams() {
   if (st) { st.checked = true; st.disabled = false; }
   const ma = document.getElementById('aboveMa250');
   if (ma) { ma.checked = false; ma.disabled = false; }
+  const dt = document.getElementById('excludeDtToday');
+  if (dt) { dt.checked = false; dt.disabled = false; }
   document.body.classList.remove('params-locked');
   if (typeof syncAllVerify === 'function') syncAllVerify();
 }
@@ -887,6 +890,7 @@ function collectParams() {
     float_mcap_min: num('floatMcapMin'),
     float_mcap_max: num('floatMcapMax'),
     exclude_st: document.getElementById('excludeSt').checked,
+    exclude_dt_today: document.getElementById('excludeDtToday').checked,
     // 参数化形态的运行时参数（如十字星数量），未设置则为 null
     pattern_params: collectPatternParams(),
     // 股票池优先级：历史结果池（二次筛选限定范围）> 上传文件池 > 全市场（null）

@@ -21,7 +21,7 @@ from .models import Candle, PatternMatch, ScanResult
 from .patterns import detect_patterns
 from .patterns import base
 from .indicators import change_pct, above_ma250
-from .limit_analysis import count_limit_up
+from .limit_analysis import count_limit_up, is_limit_down
 from .data.source import get_source, get_quote_source
 from .data.cache import KlineCache
 from .data.universe import load_universe, Universe
@@ -108,6 +108,7 @@ class Screener:
         t0 = time.time()
         self._daily_chg = {}          # 日线最新涨跌幅缓存（跨级别共用，按需读取）
         self._month_chg = {}          # 月内涨幅缓存（同上）
+        self._dt_today = {}           # 最新交易日是否跌停缓存（同上）
         timeframes = params.get("timeframes") or ["daily"]
         timeframes = [t for t in timeframes if t in config.TIMEFRAMES]
         if not timeframes:
@@ -117,6 +118,7 @@ class Screener:
         verify_patterns = params.get("verify_patterns") or None   # 需要验证的形态（追加1天验证日）
         directions = params.get("directions") or None
         exclude_st = params.get("exclude_st", True)
+        exclude_dt_today = params.get("exclude_dt_today", False)   # 剔除最新交易日跌停的个股
         sync = params.get("sync", False)                     # 是否筛选前同步服务器数据
         self.sync = sync                                     # 供 _get_bars 决定缓存读取策略
         limit_up_count_min = params.get("limit_up_count_min")  # 近一月涨停次数下限
@@ -423,11 +425,36 @@ class Screener:
             cache[code] = _month_change_of(self._get_bars(code, "daily"))
         return cache[code]
 
+    def _is_dt_today(self, code: str, name: str = "") -> bool:
+        """该股「最新交易日」是否跌停（日线口径，与 _daily_change 保持一致）。
+
+        用于附加筛选条件「剔除最新交易日跌停的个股」：
+        按最新一根日线的收盘价 vs 前一交易日收盘，判断是否触及跌停价
+        （limit_analysis.is_limit_down 已处理板块/ST 涨跌幅限制与舍入容差）。
+        """
+        cache = getattr(self, "_dt_today", None)
+        if cache is None:
+            cache = self._dt_today = {}
+        if code not in cache:
+            db = self._get_bars(code, "daily")
+            hit = False
+            if db and len(db) >= 2:
+                try:
+                    hit = bool(is_limit_down(db[-1], db[-2].close, code, name))
+                except Exception:
+                    hit = False
+            cache[code] = hit
+        return cache[code]
+
     def _build_row(self, code, name, tf, m: PatternMatch, bars: List[Candle],
                    close: float, params: dict, limit_1y: int = 0, ytd: float = 0.0) -> Optional[ScanResult]:
         """套用附加过滤条件，通过则返回 ScanResult。"""
         i = m.index
         k = bars[i]
+
+        # 剔除最新交易日跌停的个股（日线口径，与「涨跌幅（最新交易日）」一致）
+        if params.get("exclude_dt_today") and self._is_dt_today(code, name):
+            return None
 
         # 放量倍数：要求信号这一根的成交量 ≥ 前一根 × volume_min。
         # 旧口径是「对前 20 根均量的倍数」——前一根缩量时，本根只要略高于均量就会被判成

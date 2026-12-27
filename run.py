@@ -84,6 +84,7 @@ def run_cli(args):
         "change_max": args.change_max,
         "position": args.position,
         "exclude_st": not args.include_st,
+        "exclude_dt_today": args.exclude_dt_today,
         "sort_by": args.sort_by,
     }
 
@@ -126,6 +127,8 @@ def main():
     parser.add_argument("--position", type=str, default=None,
                         choices=["near_support", "near_resistance"])
     parser.add_argument("--include-st", action="store_true", help="包含 ST")
+    parser.add_argument("--exclude-dt-today", action="store_true",
+                        help="剔除最新交易日跌停的个股")
     parser.add_argument("--sort-by", type=str, default="strength", choices=["strength", "date"])
     args = parser.parse_args()
 
