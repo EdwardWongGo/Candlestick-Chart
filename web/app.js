@@ -3830,7 +3830,13 @@ function renderKlineSidebar() {
   const headLabel = state.klineListLabel || '筛选结果';
   box.innerHTML = `<div class="ks-head">${headLabel} <b>${list.length}</b> 只</div><div class="ks-list">${items}</div>`;
   box.querySelectorAll('.ks-item[data-code]').forEach((el) => {
-    el.addEventListener('click', () => openKline(el.dataset.code, state.klineTf));
+    el.addEventListener('click', () => {
+      // 在分组 override 态（如「首板」）下点侧栏个股，也要保留该分组，否则侧栏会退回筛选结果
+      const ov = state.klineListOverride;
+      const g = (ov && ov.length)
+        ? { list: ov, label: state.klineListLabel } : null;
+      openKline(el.dataset.code, state.klineTf, null, g);
+    });
   });
 }
 
@@ -3856,15 +3862,14 @@ function updateKlineNav() {
 
 // 上一只 / 下一只（循环切换，保持当前级别）
 function klineStep(delta) {
-  const list = state.klineList || [];
+  const ov = state.klineListOverride;
+  const list = (ov && ov.length) ? ov : (state.klineList || []);
   if (list.length < 2) return;
   let idx = list.findIndex((s) => s.code === state.klineCode);
   if (idx < 0) idx = 0;
   const next = (idx + delta + list.length) % list.length;
   // 若当前侧栏是「分板数」分组（override 态），切换时保留该分组，否则回落到筛选结果
-  const group = (state.klineListOverride && state.klineListOverride.length)
-    ? { list: state.klineListOverride, label: state.klineListLabel }
-    : null;
+  const group = (ov && ov.length) ? { list: ov, label: state.klineListLabel } : null;
   openKline(list[next].code, state.klineTf, state.klineDate, group);
 }
 
